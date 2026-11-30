@@ -1,0 +1,514 @@
+{% extends 'base.html' %}
+
+{% block title %}Consulta com RAG (IA) - UniRV{% endblock %}
+{% block page_title %}Agente Inteligente - Consulta com RAG (3ª Etapa){% endblock %}
+
+{% block extra_css %}
+<style>
+    .rag-badge-etapa {
+        background: linear-gradient(135deg, #6366f1 0%, #4338ca 100%);
+        color: white;
+        padding: 5px 12px;
+        border-radius: 20px;
+        font-size: 0.82rem;
+        font-weight: 600;
+        letter-spacing: 0.5px;
+    }
+    .query-box {
+        border-radius: 12px;
+        border: 2px solid #e2e8f0;
+        transition: all 0.2s ease;
+        padding: 15px;
+        font-size: 1rem;
+    }
+    .query-box:focus {
+        border-color: #6366f1;
+        box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
+        outline: none;
+    }
+    .chip-sugestao {
+        display: inline-block;
+        background: #f1f5f9;
+        color: #334155;
+        border: 1px solid #cbd5e1;
+        border-radius: 16px;
+        padding: 4px 12px;
+        font-size: 0.8rem;
+        margin: 3px 2px;
+        cursor: pointer;
+        transition: all 0.2s;
+    }
+    .chip-sugestao:hover {
+        background: #e2e8f0;
+        color: #0f172a;
+        border-color: #94a3b8;
+    }
+    .card-rag {
+        border: none;
+        border-radius: 12px;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
+        transition: all 0.2s;
+    }
+    .card-rag-simples {
+        border-top: 4px solid #0284c7;
+    }
+    .card-rag-embeddings {
+        border-top: 4px solid #7c3aed;
+    }
+    .resposta-ia {
+        background: #f8fafc;
+        border-radius: 8px;
+        padding: 16px;
+        border-left: 4px solid #6366f1;
+        font-size: 0.95rem;
+        line-height: 1.6;
+        color: #1e293b;
+        white-space: pre-wrap;
+    }
+    .doc-fonte {
+        background: white;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        padding: 10px 14px;
+        margin-bottom: 8px;
+        font-size: 0.82rem;
+        transition: all 0.2s;
+    }
+    .doc-fonte:hover {
+        border-color: #cbd5e1;
+        background: #f8fafc;
+    }
+    .similarity-bar-bg {
+        background: #e2e8f0;
+        height: 6px;
+        border-radius: 3px;
+        overflow: hidden;
+        margin-top: 4px;
+    }
+    .similarity-bar-fill {
+        background: linear-gradient(90deg, #8b5cf6, #6366f1);
+        height: 100%;
+    }
+    .loading-pulse {
+        display: inline-block;
+        animation: pulse 1.5s infinite;
+    }
+    @keyframes pulse {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.4; }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container-fluid py-2">
+    <!-- Cabeçalho -->
+    <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 pb-2 border-bottom">
+        <div>
+            <h4 class="mb-1 text-dark fw-bold">
+                <i class="bi bi-robot text-primary me-2"></i>Consulta com RAG (Retrieval-Augmented Generation)
+            </h4>
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+                <span class="rag-badge-etapa">3ª ETAPA - UniRV</span>
+                <span class="badge bg-info text-dark">RAG Simples (25%)</span>
+                <span class="badge bg-primary">RAG Embeddings (35%)</span>
+                <span class="text-muted small">
+                    <i class="bi bi-database"></i> Base do BD: <strong id="lbl-total-docs">{{ total_docs }}</strong> registros indexados
+                </span>
+            </div>
+        </div>
+        <div class="mt-2 mt-md-0">
+            <button id="btn-reindexar" class="btn btn-outline-secondary btn-sm" title="Reindexa os vetores com o Gemini Embeddings">
+                <i class="bi bi-arrow-repeat"></i> Reindexar Embeddings
+            </button>
+        </div>
+    </div>
+
+    <!-- Alert de Erro -->
+    <div id="alert-erro" class="alert alert-danger alert-dismissible fade show d-none" role="alert">
+        <i class="bi bi-exclamation-triangle-fill me-2"></i>
+        <span id="msg-erro"></span>
+        <button type="button" class="btn-close" onclick="esconderErro()"></button>
+    </div>
+
+    <!-- Alert de Reindexação -->
+    <div id="alert-reindex" class="alert alert-success alert-dismissible fade show d-none" role="alert">
+        <i class="bi bi-check-circle-fill me-2"></i>
+        <span id="msg-reindex"></span>
+        <button type="button" class="btn-close" onclick="document.getElementById('alert-reindex').classList.add('d-none')"></button>
+    </div>
+
+    <!-- Card de Entrada da Pergunta -->
+    <div class="card card-rag mb-4">
+        <div class="card-body p-4">
+            <label class="form-label fw-bold text-dark mb-2">
+                <i class="bi bi-chat-left-dots text-primary me-1"></i> Digite sua pergunta sobre os dados do Banco de Dados:
+            </label>
+            <textarea id="txt-pergunta" class="form-control query-box mb-2" rows="2" placeholder="Ex.: Quais fornecedores venderam insumos agrícolas? Qual o valor total de despesas cadastradas?"></textarea>
+
+            <!-- Sugestões de Perguntas Rápidas -->
+            <div class="mb-3">
+                <span class="text-muted small me-1"><i class="bi bi-lightbulb"></i> Exemplos:</span>
+                <span class="chip-sugestao" onclick="usarSugestao(this.textContent)">Quais fornecedores venderam peças ou combustíveis?</span>
+                <span class="chip-sugestao" onclick="usarSugestao(this.textContent)">Qual o resumo geral das contas a pagar e despesas?</span>
+                <span class="chip-sugestao" onclick="usarSugestao(this.textContent)">Quais tipos de despesa são de Manutenção e Operação?</span>
+                <span class="chip-sugestao" onclick="usarSugestao(this.textContent)">Quem são os clientes cadastrados no sistema?</span>
+                <span class="chip-sugestao" onclick="usarSugestao(this.textContent)">Existe alguma conta com vencimento cadastrado?</span>
+            </div>
+
+            <!-- Seleção de Modo de Consulta -->
+            <div class="d-flex flex-wrap justify-content-between align-items-center pt-2 border-top">
+                <div class="d-flex align-items-center gap-3 mb-2 mb-md-0">
+                    <span class="fw-semibold text-muted small">Modo de Consulta:</span>
+                    <div class="form-check form-check-inline mb-0">
+                        <input class="form-check-input" type="radio" name="modo_rag" id="modo-ambos" value="ambos" checked>
+                        <label class="form-check-label fw-bold text-dark" for="modo-ambos">
+                            ⚖️ Comparação Lado a Lado (Simples vs. Semântica)
+                        </label>
+                    </div>
+                    <div class="form-check form-check-inline mb-0">
+                        <input class="form-check-input" type="radio" name="modo_rag" id="modo-simples" value="simples">
+                        <label class="form-check-label text-dark" for="modo-simples">
+                            🔍 RAG Simples (Léxico)
+                        </label>
+                    </div>
+                    <div class="form-check form-check-inline mb-0">
+                        <input class="form-check-input" type="radio" name="modo_rag" id="modo-embeddings" value="embeddings">
+                        <label class="form-check-label text-dark" for="modo-embeddings">
+                            🧠 RAG Embeddings (Semântico)
+                        </label>
+                    </div>
+                </div>
+
+                <button id="btn-consultar" class="btn btn-primary px-4 fw-semibold" style="background: linear-gradient(135deg, #4f46e5 0%, #4338ca 100%); border: none;">
+                    <i class="bi bi-search me-1"></i> Consultar com RAG
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Loading State -->
+    <div id="box-loading" class="text-center py-5 d-none">
+        <div class="spinner-border text-primary mb-3" style="width: 3rem; height: 3rem;" role="status"></div>
+        <h5 class="fw-bold text-dark">Consultando a base de dados via RAG...</h5>
+        <p class="text-muted small loading-pulse">Recuperando registros contextuais do BD e gerando resposta com Gemini...</p>
+    </div>
+
+    <!-- Resultados -->
+    <div id="box-resultados" class="d-none">
+        <!-- Pergunta Ativa -->
+        <div class="alert alert-light border mb-4 d-flex align-items-center justify-content-between">
+            <div>
+                <span class="text-muted small fw-bold text-uppercase">Pergunta analisada:</span>
+                <h5 class="mb-0 text-dark fw-bold mt-1" id="lbl-pergunta-ativa"></h5>
+            </div>
+            <span class="badge bg-dark px-3 py-2" id="lbl-tempo-total"></span>
+        </div>
+
+        <div class="row g-4">
+            <!-- Coluna RAG Simples (Léxico) -->
+            <div id="col-simples" class="col-lg-6">
+                <div class="card card-rag card-rag-simples h-100">
+                    <div class="card-header bg-white py-3 border-bottom d-flex justify-content-between align-items-center">
+                        <div>
+                            <span class="badge bg-info text-dark mb-1">Peso: 25%</span>
+                            <h5 class="mb-0 fw-bold text-dark">
+                                <i class="bi bi-search text-info me-1"></i> RAG Simples (Léxico / TF)
+                            </h5>
+                            <small class="text-muted">Busca por termos-chave + LLM</small>
+                        </div>
+                        <span id="tempo-simples" class="badge bg-light text-dark border"></span>
+                    </div>
+                    <div class="card-body p-4">
+                        <div class="mb-3">
+                            <label class="fw-bold text-dark small text-uppercase mb-2">
+                                <i class="bi bi-chat-quote-fill text-info me-1"></i> Resposta Elaborada (Gemini):
+                            </label>
+                            <div id="resp-simples" class="resposta-ia"></div>
+                        </div>
+
+                        <div>
+                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                <label class="fw-bold text-dark small text-uppercase mb-0">
+                                    <i class="bi bi-file-earmark-text text-secondary me-1"></i> Fontes Recuperadas do BD:
+                                </label>
+                                <span id="qtd-fontes-simples" class="badge bg-secondary"></span>
+                            </div>
+                            <div id="fontes-simples"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Coluna RAG Embeddings (Semântico Vetorial) -->
+            <div id="col-embeddings" class="col-lg-6">
+                <div class="card card-rag card-rag-embeddings h-100">
+                    <div class="card-header bg-white py-3 border-bottom d-flex justify-content-between align-items-center">
+                        <div>
+                            <span class="badge bg-primary mb-1">Peso: 35%</span>
+                            <h5 class="mb-0 fw-bold text-dark">
+                                <i class="bi bi-cpu text-primary me-1"></i> RAG Embeddings (Semântico Vetorial)
+                            </h5>
+                            <small class="text-muted">gemini-embedding-001 (3072 dims) + Similaridade de Cosseno</small>
+                        </div>
+                        <span id="tempo-embeddings" class="badge bg-light text-dark border"></span>
+                    </div>
+                    <div class="card-body p-4">
+                        <div class="mb-3">
+                            <label class="fw-bold text-dark small text-uppercase mb-2">
+                                <i class="bi bi-chat-quote-fill text-primary me-1"></i> Resposta Elaborada (Gemini):
+                            </label>
+                            <div id="resp-embeddings" class="resposta-ia"></div>
+                        </div>
+
+                        <div>
+                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                <label class="fw-bold text-dark small text-uppercase mb-0">
+                                    <i class="bi bi-file-earmark-check text-secondary me-1"></i> Fontes com Similaridade Semântica:
+                                </label>
+                                <span id="qtd-fontes-embeddings" class="badge bg-primary"></span>
+                            </div>
+                            <div id="fontes-embeddings"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Explicação Teórica para Avaliação N3 -->
+        <div class="card mt-4 bg-light border-0">
+            <div class="card-body p-3">
+                <div class="d-flex align-items-start gap-3">
+                    <div class="fs-3 text-primary"><i class="bi bi-info-circle"></i></div>
+                    <div>
+                        <h6 class="fw-bold mb-1">Diferença entre RAG Simples e RAG com Embeddings (Avaliação UniRV):</h6>
+                        <p class="text-muted small mb-0">
+                            <strong>RAG Simples (Léxico):</strong> Filtra stopwords e conta a frequência de palavras exatas (TF). Se o usuário perguntar por "combustíveis", registros que contêm apenas a palavra "Diesel" podem não ser recuperados caso o termo exato não coincida.<br>
+                            <strong>RAG Embeddings (Semântico):</strong> Converte a pergunta e os dados em vetores densos multidimensionais (3072 dimensões via <code>gemini-embedding-001</code>). Ele compreende sinônimos, contexto e intenção (ex: "peças de reposição" recupera "ferramentas, correias e filtros" mesmo sem palavras idênticas).
+                        </p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    var btnConsultar = document.getElementById('btn-consultar');
+    var btnReindexar = document.getElementById('btn-reindexar');
+    var txtPergunta = document.getElementById('txt-pergunta');
+    var boxLoading = document.getElementById('box-loading');
+    var boxResultados = document.getElementById('box-resultados');
+    var alertErro = document.getElementById('alert-erro');
+    var msgErro = document.getElementById('msg-erro');
+    var alertReindex = document.getElementById('alert-reindex');
+    var msgReindex = document.getElementById('msg-reindex');
+
+    function usarSugestao(texto) {
+        txtPergunta.value = texto.trim();
+        txtPergunta.focus();
+    }
+
+    function mostrarErro(msg) {
+        msgErro.textContent = msg;
+        alertErro.classList.remove('d-none');
+        alertErro.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    function esconderErro() {
+        alertErro.classList.add('d-none');
+    }
+
+    function getModoSelecionado() {
+        var radios = document.getElementsByName('modo_rag');
+        for (var i = 0; i < radios.length; i++) {
+            if (radios[i].checked) {
+                return radios[i].value;
+            }
+        }
+        return 'ambos';
+    }
+
+    btnConsultar.addEventListener('click', function() {
+        var pergunta = txtPergunta.value.trim();
+        if (!pergunta) {
+            mostrarErro('Por favor, digite uma pergunta antes de consultar.');
+            return;
+        }
+
+        esconderErro();
+        boxResultados.classList.add('d-none');
+        boxLoading.classList.remove('d-none');
+        btnConsultar.disabled = true;
+
+        var modo = getModoSelecionado();
+
+        fetch('/rag/consultar/', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                pergunta: pergunta,
+                tipo: modo
+            })
+        })
+        .then(function(resp) {
+            return resp.text().then(function(text) {
+                var data;
+                try {
+                    data = JSON.parse(text);
+                } catch (e) {
+                    throw new Error('O servidor retornou uma resposta inesperada (Status ' + resp.status + '). O servidor pode estar inicializando no Render.');
+                }
+                if (!resp.ok || !data.sucesso) {
+                    throw new Error(data.erro || 'Erro ao processar consulta RAG.');
+                }
+                return data;
+            });
+        })
+        .then(function(dados) {
+            renderizarResultados(dados);
+        })
+        .catch(function(err) {
+            mostrarErro(err.message);
+        })
+        .finally(function() {
+            boxLoading.classList.add('d-none');
+            btnConsultar.disabled = false;
+        });
+    });
+
+    function renderizarResultados(dados) {
+        document.getElementById('lbl-pergunta-ativa').textContent = dados.pergunta;
+
+        var colSimples = document.getElementById('col-simples');
+        var colEmbeddings = document.getElementById('col-embeddings');
+        var res = dados.resultado || {};
+
+        if (dados.tipo === 'simples') {
+            colSimples.classList.remove('d-none');
+            colSimples.className = 'col-lg-12';
+            colEmbeddings.classList.add('d-none');
+        } else if (dados.tipo === 'embeddings') {
+            colEmbeddings.classList.remove('d-none');
+            colEmbeddings.className = 'col-lg-12';
+            colSimples.classList.add('d-none');
+        } else {
+            colSimples.classList.remove('d-none');
+            colSimples.className = 'col-lg-6';
+            colEmbeddings.classList.remove('d-none');
+            colEmbeddings.className = 'col-lg-6';
+        }
+
+        // 1. RAG Simples
+        if (res.simples) {
+            document.getElementById('resp-simples').textContent = res.simples.resposta || 'Nenhuma resposta gerada.';
+            document.getElementById('tempo-simples').textContent = res.simples.tempo_total_ms + ' ms';
+            var fontesS = res.simples.documentos_recuperados || [];
+            document.getElementById('qtd-fontes-simples').textContent = fontesS.length + ' encontrados';
+
+            var htmlS = '';
+            for (var i = 0; i < fontesS.length; i++) {
+                var docS = fontesS[i];
+                htmlS += '<div class="doc-fonte">';
+                htmlS += '<div class="d-flex justify-content-between align-items-center mb-1">';
+                htmlS += '<span class="badge bg-light text-dark border"># ' + (i + 1) + '</span>';
+                htmlS += '<span class="badge bg-info text-dark">Score Léxico: ' + (docS.score || 0) + '</span>';
+                htmlS += '</div>';
+                htmlS += '<div class="text-secondary small">' + escapeHtml(docS.texto || '') + '</div>';
+                htmlS += '</div>';
+            }
+            if (fontesS.length === 0) {
+                htmlS = '<p class="text-muted small">Nenhum registro recuperado pelo método léxico com os termos da pergunta.</p>';
+            }
+            document.getElementById('fontes-simples').innerHTML = htmlS;
+        }
+
+        // 2. RAG Embeddings
+        if (res.embeddings) {
+            document.getElementById('resp-embeddings').textContent = res.embeddings.resposta || 'Nenhuma resposta gerada.';
+            document.getElementById('tempo-embeddings').textContent = res.embeddings.tempo_total_ms + ' ms';
+            var fontesE = res.embeddings.documentos_recuperados || [];
+            document.getElementById('qtd-fontes-embeddings').textContent = fontesE.length + ' mais similares';
+
+            var htmlE = '';
+            for (var j = 0; j < fontesE.length; j++) {
+                var docE = fontesE[j];
+                var pct = docE.similaridade_percentual || 0;
+                htmlE += '<div class="doc-fonte">';
+                htmlE += '<div class="d-flex justify-content-between align-items-center mb-1">';
+                htmlE += '<span class="badge bg-light text-dark border"># ' + (j + 1) + '</span>';
+                htmlE += '<span class="badge bg-primary">Similaridade: ' + pct + '%</span>';
+                htmlE += '</div>';
+                htmlE += '<div class="similarity-bar-bg">';
+                htmlE += '<div class="similarity-bar-fill" style="width: ' + pct + '%;"></div>';
+                htmlE += '</div>';
+                htmlE += '<div class="text-secondary small mt-1">' + escapeHtml(docE.texto || '') + '</div>';
+                htmlE += '</div>';
+            }
+            if (fontesE.length === 0) {
+                htmlE = '<p class="text-muted small">Nenhum registro recuperado pelo método vetorial.</p>';
+            }
+            document.getElementById('fontes-embeddings').innerHTML = htmlE;
+        }
+
+        var totalTempo = (res.embeddings ? res.embeddings.tempo_total_ms : 0) || (res.simples ? res.simples.tempo_total_ms : 0);
+        document.getElementById('lbl-tempo-total').textContent = 'Tempo: ' + totalTempo + ' ms';
+
+        boxResultados.classList.remove('d-none');
+        boxResultados.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    // Ação: Reindexar Embeddings
+    btnReindexar.addEventListener('click', function() {
+        if (!confirm('Deseja recalcular os vetores de embeddings para todos os registros do Banco de Dados?')) return;
+
+        esconderErro();
+        btnReindexar.disabled = true;
+        btnReindexar.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Reindexando...';
+
+        fetch('/rag/reindexar/', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' }
+        })
+        .then(function(resp) {
+            return resp.text().then(function(text) {
+                var data;
+                try {
+                    data = JSON.parse(text);
+                } catch (e) {
+                    throw new Error('Falha ao comunicar com o servidor.');
+                }
+                if (!resp.ok || !data.sucesso) {
+                    throw new Error(data.erro || 'Erro ao reindexar embeddings.');
+                }
+                return data;
+            });
+        })
+        .then(function(res) {
+            document.getElementById('lbl-total-docs').textContent = res.total_documentos;
+            msgReindex.textContent = res.mensagem + ' (Tempo: ' + res.tempo_segundos + 's)';
+            alertReindex.classList.remove('d-none');
+        })
+        .catch(function(err) {
+            mostrarErro(err.message);
+        })
+        .finally(function() {
+            btnReindexar.disabled = false;
+            btnReindexar.innerHTML = '<i class="bi bi-arrow-repeat"></i> Reindexar Embeddings';
+        });
+    });
+
+    function escapeHtml(str) {
+        return str
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#039;');
+    }
+</script>
+{% endblock %}

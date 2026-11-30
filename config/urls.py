@@ -7,4 +7,5 @@ urlpatterns = [
     path('admin/', admin.site.urls),
     path('', include('core.urls')),
     path('extrator/', include('extrator.urls')),
+    path('rag/', include('rag.urls')),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

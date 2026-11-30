@@ -1,0 +1,531 @@
+import os
+import json
+import time
+import math
+import re
+from decimal import Decimal
+from django.conf import settings
+from google import genai
+from core.models import (
+    Fornecedor, Cliente, Faturado,
+    TipoDespesa, TipoReceita,
+    ContasPagar, ContasReceber, Parcela
+)
+
+# Caminho para o cache de embeddings
+CACHE_EMBEDDINGS_PATH = os.path.join(settings.BASE_DIR, 'rag_embeddings_cache.json')
+
+# Stopwords comuns em português para a busca simples
+STOPWORDS_PT = {
+    'a', 'o', 'as', 'os', 'um', 'uma', 'uns', 'umas', 'de', 'do', 'da', 'dos', 'das',
+    'em', 'no', 'na', 'nos', 'nas', 'por', 'para', 'com', 'sem', 'sob', 'sobre',
+    'que', 'qual', 'quais', 'quem', 'como', 'onde', 'quando', 'quanto', 'quantos',
+    'quanta', 'quantas', 'por que', 'porque', 'e', 'ou', 'mas', 'se', 'nao', 'não',
+    'e', 'é', 'sao', 'são', 'foi', 'foram', 'era', 'eram', 'tem', 'temos', 'ha', 'há',
+    'me', 'te', 'se', 'nos', 'vos', 'lhe', 'lhes', 'meu', 'minha', 'seu', 'sua',
+    'nosso', 'nossa', 'este', 'esta', 'esse', 'essa', 'aquele', 'aquela', 'isto', 'isso'
+}
+
+
+def get_gemini_client():
+    """Retorna instância autenticada do cliente Gemini."""
+    api_key = os.getenv('GEMINI_API_KEY', '')
+    if not api_key:
+        raise ValueError('GEMINI_API_KEY não configurada no ambiente.')
+    return genai.Client(api_key=api_key)
+
+
+def coletar_documentos_banco():
+    """
+    Varre as entidades do banco de dados e gera documentos de texto ricos
+    para indexação e recuperação no RAG.
+    """
+    docs = []
+
+    # 1. Fornecedores
+    for f in Fornecedor.objects.all():
+        status = 'Ativo' if f.ativo else 'Inativo'
+        texto = (
+            f"TIPO: CADASTRO DE FORNECEDOR | ID: {f.id} | Razão Social: {f.razao_social} | "
+            f"Nome Fantasia: {f.nome_fantasia or 'N/A'} | CNPJ: {f.cnpj} | "
+            f"E-mail: {f.email or 'N/A'} | Telefone: {f.telefone or 'N/A'} | "
+            f"Endereço: {f.endereco or 'N/A'} | Status no Sistema: {status}"
+        )
+        docs.append({
+            'id': f"fornecedor_{f.id}",
+            'entidade': 'Fornecedor',
+            'referencia_id': f.id,
+            'titulo': f"Fornecedor: {f.razao_social} (CNPJ: {f.cnpj})",
+            'texto': texto
+        })
+
+    # 2. Clientes
+    for c in Cliente.objects.all():
+        status = 'Ativo' if c.ativo else 'Inativo'
+        doc_num = c.cpf or c.cnpj or 'N/A'
+        texto = (
+            f"TIPO: CADASTRO DE CLIENTE | ID: {c.id} | Nome Completo: {c.nome_completo} | "
+            f"Documento (CPF/CNPJ): {doc_num} | E-mail: {c.email or 'N/A'} | "
+            f"Telefone: {c.telefone or 'N/A'} | Endereço: {c.endereco or 'N/A'} | Status no Sistema: {status}"
+        )
+        docs.append({
+            'id': f"cliente_{c.id}",
+            'entidade': 'Cliente',
+            'referencia_id': c.id,
+            'titulo': f"Cliente: {c.nome_completo}",
+            'texto': texto
+        })
+
+    # 3. Faturados
+    for fat in Faturado.objects.all():
+        status = 'Ativo' if fat.ativo else 'Inativo'
+        texto = (
+            f"TIPO: CADASTRO DE FATURADO (Pessoa Destinatária da Nota Fiscal) | ID: {fat.id} | "
+            f"Nome Completo: {fat.nome_completo} | CPF: {fat.cpf} | "
+            f"E-mail: {fat.email or 'N/A'} | Telefone: {fat.telefone or 'N/A'} | "
+            f"Endereço: {fat.endereco or 'N/A'} | Status no Sistema: {status}"
+        )
+        docs.append({
+            'id': f"faturado_{fat.id}",
+            'entidade': 'Faturado',
+            'referencia_id': fat.id,
+            'titulo': f"Faturado: {fat.nome_completo} (CPF: {fat.cpf})",
+            'texto': texto
+        })
+
+    # 4. Tipos de Despesa
+    for d in TipoDespesa.objects.all():
+        status = 'Ativo' if d.ativo else 'Inativo'
+        texto = (
+            f"TIPO: CLASSIFICAÇÃO DE DESPESA | ID: {d.id} | Categoria Principal: {d.categoria} | "
+            f"Subcategoria / Nome: {d.nome} | Descrição: {d.descricao or 'N/A'} | Status: {status}"
+        )
+        docs.append({
+            'id': f"despesa_{d.id}",
+            'entidade': 'Tipo de Despesa',
+            'referencia_id': d.id,
+            'titulo': f"Despesa: {d.categoria} - {d.nome}",
+            'texto': texto
+        })
+
+    # 5. Tipos de Receita
+    for r in TipoReceita.objects.all():
+        status = 'Ativo' if r.ativo else 'Inativo'
+        texto = (
+            f"TIPO: CLASSIFICAÇÃO DE RECEITA | ID: {r.id} | Nome: {r.nome} | "
+            f"Descrição: {r.descricao or 'N/A'} | Status: {status}"
+        )
+        docs.append({
+            'id': f"receita_{r.id}",
+            'entidade': 'Tipo de Receita',
+            'referencia_id': r.id,
+            'titulo': f"Receita: {r.nome}",
+            'texto': texto
+        })
+
+    # 6. Contas a Pagar (com parcelas e classificações)
+    for cp in ContasPagar.objects.select_related('fornecedor', 'faturado').prefetch_related('tipos_despesa', 'parcelas').all():
+        status = 'Ativo' if cp.ativo else 'Inativo'
+        despesas_str = ", ".join([f"{td.categoria} - {td.nome}" for td in cp.tipos_despesa.all()]) or "Não especificada"
+        parcelas_lista = [
+            f"Parcela {p.numero_parcela}: R$ {p.valor:.2f} com vencimento em {p.data_vencimento.strftime('%d/%m/%Y')} (Pago: {'Sim' if p.pago else 'Não'})"
+            for p in cp.parcelas.all()
+        ]
+        parcelas_str = " | ".join(parcelas_lista) if parcelas_lista else "Sem parcelas registradas"
+
+        texto = (
+            f"TIPO: MOVIMENTO DE CONTAS A PAGAR | ID: {cp.id} | Número da Nota Fiscal: {cp.numero_nota_fiscal} | "
+            f"Data de Emissão: {cp.data_emissao.strftime('%d/%m/%Y')} | "
+            f"Fornecedor: {cp.fornecedor.razao_social} (CNPJ: {cp.fornecedor.cnpj}) | "
+            f"Faturado para: {cp.faturado.nome_completo} (CPF: {cp.faturado.cpf}) | "
+            f"Valor Total da Conta: R$ {cp.valor_total:.2f} | "
+            f"Classificação das Despesas: {despesas_str} | "
+            f"Descrição dos Produtos e Serviços: {cp.descricao_produtos} | "
+            f"Detalhamento das Parcelas: {parcelas_str} | "
+            f"Observações: {cp.observacoes or 'Nenhuma'} | Status: {status}"
+        )
+        docs.append({
+            'id': f"contas_pagar_{cp.id}",
+            'entidade': 'Contas a Pagar',
+            'referencia_id': cp.id,
+            'titulo': f"Conta a Pagar NF {cp.numero_nota_fiscal} - {cp.fornecedor.razao_social} (R$ {cp.valor_total:.2f})",
+            'texto': texto
+        })
+
+    # 7. Contas a Receber (com parcelas e classificações)
+    for cr in ContasReceber.objects.select_related('cliente').prefetch_related('tipos_receita', 'parcelas').all():
+        status = 'Ativo' if cr.ativo else 'Inativo'
+        receitas_str = ", ".join([tr.nome for tr in cr.tipos_receita.all()]) or "Não especificada"
+        parcelas_lista = [
+            f"Parcela {p.numero_parcela}: R$ {p.valor:.2f} com vencimento em {p.data_vencimento.strftime('%d/%m/%Y')} (Pago: {'Sim' if p.pago else 'Não'})"
+            for p in cr.parcelas.all()
+        ]
+        parcelas_str = " | ".join(parcelas_lista) if parcelas_lista else "Sem parcelas registradas"
+
+        texto = (
+            f"TIPO: MOVIMENTO DE CONTAS A RECEBER | ID: {cr.id} | Número do Documento: {cr.numero_documento} | "
+            f"Data de Emissão: {cr.data_emissao.strftime('%d/%m/%Y')} | "
+            f"Cliente: {cr.cliente.nome_completo} | "
+            f"Valor Total a Receber: R$ {cr.valor_total:.2f} | "
+            f"Classificação da Receita: {receitas_str} | "
+            f"Descrição: {cr.descricao} | "
+            f"Detalhamento das Parcelas: {parcelas_str} | "
+            f"Observações: {cr.observacoes or 'Nenhuma'} | Status: {status}"
+        )
+        docs.append({
+            'id': f"contas_receber_{cr.id}",
+            'entidade': 'Contas a Receber',
+            'referencia_id': cr.id,
+            'titulo': f"Conta a Receber Doc {cr.numero_documento} - {cr.cliente.nome_completo} (R$ {cr.valor_total:.2f})",
+            'texto': texto
+        })
+
+    # 8. Documento Resumo Consolidado do Sistema
+    total_cp = ContasPagar.objects.filter(ativo=True).count()
+    soma_cp = sum(cp.valor_total for cp in ContasPagar.objects.filter(ativo=True)) or Decimal('0.00')
+    total_cr = ContasReceber.objects.filter(ativo=True).count()
+    soma_cr = sum(cr.valor_total for cr in ContasReceber.objects.filter(ativo=True)) or Decimal('0.00')
+    total_fornecedores = Fornecedor.objects.filter(ativo=True).count()
+    total_clientes = Cliente.objects.filter(ativo=True).count()
+
+    resumo_texto = (
+        f"TIPO: RESUMO GERAL FINANCEIRO DO SISTEMA | Total de Fornecedores Ativos: {total_fornecedores} | "
+        f"Total de Clientes Ativos: {total_clientes} | "
+        f"Total de Contas a Pagar Ativas: {total_cp} somando o valor total de R$ {soma_cp:.2f} | "
+        f"Total de Contas a Receber Ativas: {total_cr} somando o valor total de R$ {soma_cr:.2f} | "
+        f"Saldo Previsto (Receber - Pagar): R$ {(soma_cr - soma_cp):.2f}"
+    )
+    docs.append({
+        'id': 'resumo_consolidado',
+        'entidade': 'Resumo Geral',
+        'referencia_id': 0,
+        'titulo': 'Resumo Geral Consolidado do Sistema Financeiro',
+        'texto': resumo_texto
+    })
+
+    return docs
+
+
+# ==========================================================
+# 1. RAG SIMPLES (Busca Léxica / Textual + LLM) - Peso 25%
+# ==========================================================
+
+def executar_rag_simples(pergunta: str) -> dict:
+    """
+    RAG SIMPLES:
+    1. Recupera termos relevantes da pergunta.
+    2. Faz busca léxica/textual ponderada nos documentos do Banco de Dados.
+    3. Constrói o contexto com os registros mais aderentes.
+    4. Envia para a LLM (Gemini) gerar uma resposta elaborada.
+    """
+    inicio = time.time()
+    docs = coletar_documentos_banco()
+
+    if not docs:
+        return {
+            'sucesso': False,
+            'erro': 'Nenhum registro encontrado no Banco de Dados para consulta.',
+            'metodo': 'RAG Simples (Busca Textual / Léxica)'
+        }
+
+    # Limpar e tokenizar pergunta para extrair termos de busca
+    palavras_pergunta = re.findall(r'\b[a-zA-Z0-9À-ÿ]{3,}\b', pergunta.lower())
+    termos_busca = [p for p in palavras_pergunta if p not in STOPWORDS_PT]
+
+    # Pontuação por ocorrência de termos (TF simples)
+    scores = []
+    for doc in docs:
+        texto_lower = doc['texto'].lower()
+        score = 0
+        termos_encontrados = []
+        for termo in termos_busca:
+            ocorrencias = texto_lower.count(termo)
+            if ocorrencias > 0:
+                score += ocorrencias
+                termos_encontrados.append(termo)
+
+        # Se houver termo encontrado ou busca for ampla
+        if score > 0:
+            scores.append({
+                'doc': doc,
+                'score': score,
+                'termos_encontrados': termos_encontrados
+            })
+
+    # Ordenar por maior pontuação de termos
+    scores.sort(key=lambda x: x['score'], reverse=True)
+
+    # Se não houver correspondência exata de termos, usa os documentos principais (ex: resumo e contas)
+    if not scores:
+        documentos_recuperados = docs[:5]
+    else:
+        documentos_recuperados = [item['doc'] for item in scores[:5]]
+
+    # Montar contexto para a LLM
+    contexto_linhas = []
+    for i, doc in enumerate(documentos_recuperados, 1):
+        contexto_linhas.append(f"[{i}] {doc['titulo']}\nDados: {doc['texto']}\n")
+    contexto_formatado = "\n".join(contexto_linhas)
+
+    prompt = f"""Você é o Agente Inteligente do Sistema Administrativo-Financeiro (UniRV).
+Sua missão é responder à pergunta do usuário de forma clara, precisa, profissional e detalhada,
+utilizando ESTRITAMENTE as informações contidas no CONTEXTO DO BANCO DE DADOS recuperado abaixo.
+
+REGRAS:
+1. Responda em Português do Brasil com excelente formatação em tópicos, valores em R$ e datas formatadas (DD/MM/AAAA).
+2. Cite os registros (IDs, Fornecedores, Clientes, NFs ou valores) mencionados no contexto para embasar a resposta.
+3. Se a informação solicitada não constar no contexto recuperado, diga educadamente que o registro não foi localizado no banco de dados.
+
+CONTEXTO DO BANCO DE DADOS (Recuperado via RAG SIMPLES):
+{contexto_formatado}
+
+PERGUNTA DO USUÁRIO:
+{pergunta}
+"""
+
+    client = get_gemini_client()
+    resposta_llm = ""
+    try:
+        resp = client.models.generate_content(
+            model='gemini-3.1-flash-lite',
+            contents=prompt
+        )
+        resposta_llm = resp.text.strip()
+    except Exception as e:
+        resposta_llm = f"Erro ao gerar resposta com a LLM: {str(e)}"
+
+    fim = time.time()
+
+    return {
+        'sucesso': True,
+        'pergunta': pergunta,
+        'metodo': 'RAG Simples (Busca Textual / Léxica)',
+        'tipo': 'simples',
+        'resposta': resposta_llm,
+        'tempo_segundos': round(fim - inicio, 2),
+        'documentos_recuperados': [
+            {
+                'id': doc['id'],
+                'entidade': doc['entidade'],
+                'titulo': doc['titulo'],
+                'conteudo': doc['texto'],
+                'relevancia': 'Recuperado por correspondência léxica de termos'
+            }
+            for doc in documentos_recuperados
+        ]
+    }
+
+
+# ==========================================================
+# 2. RAG EMBEDDINGS (Busca Semântica Vetorial + LLM) - Peso 35%
+# ==========================================================
+
+def cosine_similarity(v1, v2):
+    """Calcula a similaridade de cosseno entre dois vetores."""
+    dot = sum(a * b for a, b in zip(v1, v2))
+    norm1 = math.sqrt(sum(a * a for a in v1))
+    norm2 = math.sqrt(sum(b * b for b in v2))
+    if norm1 == 0 or norm2 == 0:
+        return 0.0
+    return dot / (norm1 * norm2)
+
+
+def carregar_ou_atualizar_cache_embeddings(client, docs):
+    """
+    Mantém um cache em disco (JSON) com os vetores de embedding dos documentos
+    para garantir performance e evitar custos redundantes.
+    """
+    cache = {}
+    if os.path.exists(CACHE_EMBEDDINGS_PATH):
+        try:
+            with open(CACHE_EMBEDDINGS_PATH, 'r', encoding='utf-8') as f:
+                cache = json.load(f)
+        except Exception:
+            cache = {}
+
+    atualizou = False
+    doc_vectors = []
+
+    for doc in docs:
+        doc_id = doc['id']
+        texto = doc['texto']
+
+        # Verifica se já está em cache
+        if doc_id in cache and cache[doc_id].get('texto') == texto and 'embedding' in cache[doc_id]:
+            vector = cache[doc_id]['embedding']
+        else:
+            try:
+                resp = client.models.embed_content(
+                    model='gemini-embedding-001',
+                    contents=texto
+                )
+                if hasattr(resp, 'embeddings') and resp.embeddings:
+                    vector = resp.embeddings[0].values
+                elif hasattr(resp, 'embedding') and resp.embedding:
+                    vector = resp.embedding.values
+                else:
+                    vector = []
+                cache[doc_id] = {
+                    'texto': texto,
+                    'embedding': vector
+                }
+                atualizou = True
+                time.sleep(0.1)  # Throttle leve
+            except Exception as e:
+                vector = []
+
+        if vector:
+            doc_vectors.append({
+                'doc': doc,
+                'vector': vector
+            })
+
+    if atualizou:
+        try:
+            with open(CACHE_EMBEDDINGS_PATH, 'w', encoding='utf-8') as f:
+                json.dump(cache, f, ensure_ascii=False)
+        except Exception:
+            pass
+
+    return doc_vectors
+
+
+def executar_rag_embeddings(pergunta: str) -> dict:
+    """
+    RAG EMBEDDINGS (Semântica Vetorial):
+    1. Transforma a pergunta do usuário em um vetor de embedding (gemini-embedding-001).
+    2. Calcula a similaridade de cosseno com os vetores de cada documento do Banco de Dados.
+    3. Ranqueia e recupera os Top-K documentos semanticamente mais similares.
+    4. Alimenta a LLM com o contexto semântico e as pontuações de similaridade.
+    5. Retorna a resposta fundamentada com evidência das métricas de similaridade.
+    """
+    inicio = time.time()
+    docs = coletar_documentos_banco()
+
+    if not docs:
+        return {
+            'sucesso': False,
+            'erro': 'Nenhum registro encontrado no Banco de Dados para indexação vetorial.',
+            'metodo': 'RAG Embeddings (Busca Semântica Vetorial)'
+        }
+
+    client = get_gemini_client()
+
+    # 1. Obter embeddings dos documentos (com cache)
+    doc_vectors = carregar_ou_atualizar_cache_embeddings(client, docs)
+
+    if not doc_vectors:
+        return {
+            'sucesso': False,
+            'erro': 'Não foi possível gerar os vetores de embeddings para os documentos.',
+            'metodo': 'RAG Embeddings (Busca Semântica Vetorial)'
+        }
+
+    # 2. Gerar embedding da pergunta do usuário
+    try:
+        resp_q = client.models.embed_content(
+            model='gemini-embedding-001',
+            contents=pergunta
+        )
+        if hasattr(resp_q, 'embeddings') and resp_q.embeddings:
+            query_vector = resp_q.embeddings[0].values
+        elif hasattr(resp_q, 'embedding') and resp_q.embedding:
+            query_vector = resp_q.embedding.values
+        else:
+            raise ValueError('Falha ao obter vetor de embedding da pergunta.')
+    except Exception as e:
+        return {
+            'sucesso': False,
+            'erro': f'Erro ao gerar embedding da pergunta: {str(e)}',
+            'metodo': 'RAG Embeddings (Busca Semântica Vetorial)'
+        }
+
+    # 3. Calcular similaridade de cosseno com todos os documentos
+    similaridades = []
+    for item in doc_vectors:
+        sim = cosine_similarity(query_vector, item['vector'])
+        similaridades.append({
+            'doc': item['doc'],
+            'score': sim,
+            'score_percent': round(sim * 100, 2)
+        })
+
+    # Ordenar pelos mais similares (maior cosseno)
+    similaridades.sort(key=lambda x: x['score'], reverse=True)
+
+    # Selecionar Top-5 mais similares semanticamente
+    top_docs = similaridades[:5]
+
+    # 4. Montar contexto semântico com pontuações
+    contexto_linhas = []
+    for i, item in enumerate(top_docs, 1):
+        d = item['doc']
+        contexto_linhas.append(
+            f"[{i}] {d['titulo']} (Similaridade Semântica: {item['score_percent']}%)\n"
+            f"Dados: {d['texto']}\n"
+        )
+    contexto_formatado = "\n".join(contexto_linhas)
+
+    prompt = f"""Você é o Agente Inteligente Avançado do Sistema Administrativo-Financeiro (UniRV).
+Você utiliza a técnica de RAG COM EMBEDDINGS (Busca Semântica Vetorial).
+Responda à pergunta do usuário de forma elaborada, precisa e profissional,
+utilizando ESTRITAMENTE as informações fornecidas no CONTEXTO SEMÂNTICO abaixo.
+
+REGRAS:
+1. Responda em Português do Brasil com formatação elegante em Markdown (tópicos, negrito, tabelas quando couber).
+2. Explique os dados encontrados e cite expressamente os fornecedores, clientes, valores ou categorias pertinentes.
+3. Se fizer sentido, comente que a busca semântica relacionou os conceitos mesmo que as palavras exatas fossem sinônimos ou termos afins.
+4. Se o contexto não contiver a resposta, informe que o banco de dados não possui essa informação cadastrada.
+
+CONTEXTO SEMÂNTICO DO BANCO DE DADOS (Top registros mais similares via Embeddings):
+{contexto_formatado}
+
+PERGUNTA DO USUÁRIO:
+{pergunta}
+"""
+
+    resposta_llm = ""
+    try:
+        resp = client.models.generate_content(
+            model='gemini-3.1-flash-lite',
+            contents=prompt
+        )
+        resposta_llm = resp.text.strip()
+    except Exception as e:
+        resposta_llm = f"Erro ao gerar resposta com a LLM: {str(e)}"
+
+    fim = time.time()
+
+    return {
+        'sucesso': True,
+        'pergunta': pergunta,
+        'metodo': 'RAG Embeddings (Busca Semântica Vetorial)',
+        'tipo': 'embeddings',
+        'modelo_embedding': 'gemini-embedding-001 (3072 dimensões)',
+        'resposta': resposta_llm,
+        'tempo_segundos': round(fim - inicio, 2),
+        'documentos_recuperados': [
+            {
+                'id': item['doc']['id'],
+                'entidade': item['doc']['entidade'],
+                'titulo': item['doc']['titulo'],
+                'conteudo': item['doc']['texto'],
+                'score_percent': item['score_percent'],
+                'relevancia': f"Similaridade Semântica: {item['score_percent']}%"
+            }
+            for item in top_docs
+        ]
+    }
+
+
+def reindexar_base_conhecimento():
+    """Força a reindexação e reconstrução dos embeddings da base."""
+    docs = coletar_documentos_banco()
+    client = get_gemini_client()
+    if os.path.exists(CACHE_EMBEDDINGS_PATH):
+        try:
+            os.remove(CACHE_EMBEDDINGS_PATH)
+        except Exception:
+            pass
+    carregar_ou_atualizar_cache_embeddings(client, docs)
+    return len(docs)

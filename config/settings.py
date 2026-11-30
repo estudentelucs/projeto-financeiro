@@ -19,6 +19,7 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'core',
     'extrator',
+    'rag',
 ]
 
 MIDDLEWARE = [

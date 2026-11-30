@@ -254,6 +254,11 @@
                         <i class="bi bi-robot text-warning"></i> Extrator de NF (IA)
                     </a>
                 </li>
+                <li class="sidebar-item {% if 'rag' in request.path %}active{% endif %}">
+                    <a href="{% url 'rag:index' %}">
+                        <i class="bi bi-cpu text-info"></i> Consulta com RAG (IA)
+                    </a>
+                </li>
             </ul>
 
             <div class="sidebar-footer">
