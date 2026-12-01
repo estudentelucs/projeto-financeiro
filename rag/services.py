@@ -42,8 +42,8 @@ def coletar_documentos_banco():
     """
     docs = []
 
-    # 1. Fornecedores
-    for f in Fornecedor.objects.all():
+    # 1. Fornecedores (amostra representativa para RAG)
+    for f in Fornecedor.objects.all()[:15]:
         status = 'Ativo' if f.ativo else 'Inativo'
         texto = (
             f"TIPO: CADASTRO DE FORNECEDOR | ID: {f.id} | Razão Social: {f.razao_social} | "
@@ -59,8 +59,8 @@ def coletar_documentos_banco():
             'texto': texto
         })
 
-    # 2. Clientes
-    for c in Cliente.objects.all():
+    # 2. Clientes (amostra representativa para RAG)
+    for c in Cliente.objects.all()[:15]:
         status = 'Ativo' if c.ativo else 'Inativo'
         doc_num = c.cpf or c.cnpj or 'N/A'
         texto = (
@@ -76,8 +76,8 @@ def coletar_documentos_banco():
             'texto': texto
         })
 
-    # 3. Faturados
-    for fat in Faturado.objects.all():
+    # 3. Faturados (amostra representativa para RAG)
+    for fat in Faturado.objects.all()[:15]:
         status = 'Ativo' if fat.ativo else 'Inativo'
         texto = (
             f"TIPO: CADASTRO DE FATURADO (Pessoa Destinatária da Nota Fiscal) | ID: {fat.id} | "
@@ -93,7 +93,7 @@ def coletar_documentos_banco():
             'texto': texto
         })
 
-    # 4. Tipos de Despesa
+    # 4. Tipos de Despesa (todos)
     for d in TipoDespesa.objects.all():
         status = 'Ativo' if d.ativo else 'Inativo'
         texto = (
@@ -108,7 +108,7 @@ def coletar_documentos_banco():
             'texto': texto
         })
 
-    # 5. Tipos de Receita
+    # 5. Tipos de Receita (todos)
     for r in TipoReceita.objects.all():
         status = 'Ativo' if r.ativo else 'Inativo'
         texto = (
@@ -123,8 +123,8 @@ def coletar_documentos_banco():
             'texto': texto
         })
 
-    # 6. Contas a Pagar (com parcelas e classificações)
-    for cp in ContasPagar.objects.select_related('fornecedor', 'faturado').prefetch_related('tipos_despesa', 'parcelas').all():
+    # 6. Contas a Pagar (amostra representativa para RAG)
+    for cp in ContasPagar.objects.select_related('fornecedor', 'faturado').prefetch_related('tipos_despesa', 'parcelas').all()[:25]:
         status = 'Ativo' if cp.ativo else 'Inativo'
         despesas_str = ", ".join([f"{td.categoria} - {td.nome}" for td in cp.tipos_despesa.all()]) or "Não especificada"
         parcelas_lista = [
@@ -152,8 +152,8 @@ def coletar_documentos_banco():
             'texto': texto
         })
 
-    # 7. Contas a Receber (com parcelas e classificações)
-    for cr in ContasReceber.objects.select_related('cliente').prefetch_related('tipos_receita', 'parcelas').all():
+    # 7. Contas a Receber (amostra representativa para RAG)
+    for cr in ContasReceber.objects.select_related('cliente').prefetch_related('tipos_receita', 'parcelas').all()[:25]:
         status = 'Ativo' if cr.ativo else 'Inativo'
         receitas_str = ", ".join([tr.nome for tr in cr.tipos_receita.all()]) or "Não especificada"
         parcelas_lista = [
@@ -330,10 +330,11 @@ def cosine_similarity(v1, v2):
     return dot / (norm1 * norm2)
 
 
-def carregar_ou_atualizar_cache_embeddings(client, docs):
+def carregar_ou_atualizar_cache_embeddings(client, docs, max_novos_por_request=3):
     """
-    Mantém um cache em disco (JSON) com os vetores de embedding dos documentos
-    para garantir performance e evitar custos redundantes.
+    Mantém um cache em disco (JSON) com os vetores de embedding dos documentos.
+    Para evitar timeouts HTTP (500/504) em produção, limita a geração de novos embeddings
+    a no máximo `max_novos_por_request` documentos não cacheados por requisição web.
     """
     cache = {}
     if os.path.exists(CACHE_EMBEDDINGS_PATH):
@@ -345,15 +346,17 @@ def carregar_ou_atualizar_cache_embeddings(client, docs):
 
     atualizou = False
     doc_vectors = []
+    novos_gerados = 0
 
     for doc in docs:
         doc_id = doc['id']
         texto = doc['texto']
 
-        # Verifica se já está em cache
-        if doc_id in cache and cache[doc_id].get('texto') == texto and 'embedding' in cache[doc_id]:
+        # 1. Se já está em cache com o mesmo texto, reaproveita instantaneamente
+        if doc_id in cache and cache[doc_id].get('texto') == texto and 'embedding' in cache[doc_id] and cache[doc_id]['embedding']:
             vector = cache[doc_id]['embedding']
-        else:
+        elif novos_gerados < max_novos_por_request:
+            # 2. Gera sob demanda apenas até o limite seguro para não estourar timeout web
             try:
                 resp = client.models.embed_content(
                     model='gemini-embedding-001',
@@ -365,14 +368,19 @@ def carregar_ou_atualizar_cache_embeddings(client, docs):
                     vector = resp.embedding.values
                 else:
                     vector = []
-                cache[doc_id] = {
-                    'texto': texto,
-                    'embedding': vector
-                }
-                atualizou = True
-                time.sleep(0.1)  # Throttle leve
-            except Exception as e:
+                
+                if vector:
+                    cache[doc_id] = {
+                        'texto': texto,
+                        'embedding': vector
+                    }
+                    atualizou = True
+                    novos_gerados += 1
+            except Exception:
                 vector = []
+        else:
+            # Não bloqueia a requisição HTTP; usa apenas os já cacheados
+            vector = []
 
         if vector:
             doc_vectors.append({
