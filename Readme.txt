@@ -9,5 +9,5 @@ PROJETO ADMINISTRATIVO-FINANCEIRO - UniRV (3ª ETAPA - Consulta com RAG)
 - Modelos Utilizados:
   * LLM Texto e Extração: gemini-3.1-flash-lite
   * Embeddings Semânticos: gemini-embedding-001 (3072 dimensões)
-- Código Última Atualização no GitHub: a9df97e
+- Código Última Atualização no GitHub: 671becc
 - Link Repositório GitHub: https://github.com/estudentelucs/projeto-financeiro
