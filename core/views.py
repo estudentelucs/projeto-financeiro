@@ -83,7 +83,7 @@ def fornecedor_list(request):
     carregou = False
     fornecedores = []
 
-    if todos or q:
+    if todos or q or mostrar_inativos:
         carregou = True
         qs = Fornecedor.objects.all()
         if mostrar_inativos:
@@ -177,7 +177,7 @@ def cliente_list(request):
     carregou = False
     clientes = []
 
-    if todos or q:
+    if todos or q or mostrar_inativos:
         carregou = True
         qs = Cliente.objects.all()
         if mostrar_inativos:
@@ -266,7 +266,7 @@ def faturado_list(request):
     carregou = False
     faturados = []
 
-    if todos or q:
+    if todos or q or mostrar_inativos:
         carregou = True
         qs = Faturado.objects.all()
         if mostrar_inativos:
@@ -354,7 +354,7 @@ def despesa_list(request):
     carregou = False
     despesas = []
 
-    if todos or q:
+    if todos or q or mostrar_inativos:
         carregou = True
         qs = TipoDespesa.objects.all()
         if mostrar_inativos:
@@ -441,7 +441,7 @@ def receita_list(request):
     carregou = False
     receitas = []
 
-    if todos or q:
+    if todos or q or mostrar_inativos:
         carregou = True
         qs = TipoReceita.objects.all()
         if mostrar_inativos:
@@ -527,7 +527,7 @@ def contas_pagar_list(request):
     carregou = False
     contas = []
 
-    if todos or q:
+    if todos or q or mostrar_inativos:
         carregou = True
         qs = ContasPagar.objects.select_related('fornecedor', 'faturado').prefetch_related('tipos_despesa', 'parcelas')
         if mostrar_inativos:
@@ -628,7 +628,7 @@ def contas_receber_list(request):
     carregou = False
     contas = []
 
-    if todos or q:
+    if todos or q or mostrar_inativos:
         carregou = True
         qs = ContasReceber.objects.select_related('cliente').prefetch_related('tipos_receita', 'parcelas')
         if mostrar_inativos:

@@ -12,8 +12,9 @@ from core.models import (
     ContasPagar, ContasReceber, Parcela
 )
 
-# Caminho para o cache de embeddings
+# Caminho para o cache de embeddings e cache em memória do processo
 CACHE_EMBEDDINGS_PATH = os.path.join(settings.BASE_DIR, 'rag_embeddings_cache.json')
+_EMBEDDINGS_CACHE_MEM = None
 
 # Stopwords comuns em português para a busca simples
 STOPWORDS_PT = {
@@ -42,8 +43,8 @@ def coletar_documentos_banco():
     """
     docs = []
 
-    # 1. Fornecedores (amostra representativa para RAG)
-    for f in Fornecedor.objects.all()[:15]:
+    # 1. Fornecedores (amostra determinística para RAG)
+    for f in Fornecedor.objects.order_by('id')[:15]:
         status = 'Ativo' if f.ativo else 'Inativo'
         texto = (
             f"TIPO: CADASTRO DE FORNECEDOR | ID: {f.id} | Razão Social: {f.razao_social} | "
@@ -59,8 +60,8 @@ def coletar_documentos_banco():
             'texto': texto
         })
 
-    # 2. Clientes (amostra representativa para RAG)
-    for c in Cliente.objects.all()[:15]:
+    # 2. Clientes (amostra determinística para RAG)
+    for c in Cliente.objects.order_by('id')[:15]:
         status = 'Ativo' if c.ativo else 'Inativo'
         doc_num = c.cpf or c.cnpj or 'N/A'
         texto = (
@@ -76,8 +77,8 @@ def coletar_documentos_banco():
             'texto': texto
         })
 
-    # 3. Faturados (amostra representativa para RAG)
-    for fat in Faturado.objects.all()[:15]:
+    # 3. Faturados (amostra determinística para RAG)
+    for fat in Faturado.objects.order_by('id')[:15]:
         status = 'Ativo' if fat.ativo else 'Inativo'
         texto = (
             f"TIPO: CADASTRO DE FATURADO (Pessoa Destinatária da Nota Fiscal) | ID: {fat.id} | "
@@ -123,8 +124,8 @@ def coletar_documentos_banco():
             'texto': texto
         })
 
-    # 6. Contas a Pagar (amostra representativa para RAG)
-    for cp in ContasPagar.objects.select_related('fornecedor', 'faturado').prefetch_related('tipos_despesa', 'parcelas').all()[:25]:
+    # 6. Contas a Pagar (amostra determinística para RAG)
+    for cp in ContasPagar.objects.select_related('fornecedor', 'faturado').prefetch_related('tipos_despesa', 'parcelas').order_by('id')[:25]:
         status = 'Ativo' if cp.ativo else 'Inativo'
         despesas_str = ", ".join([f"{td.categoria} - {td.nome}" for td in cp.tipos_despesa.all()]) or "Não especificada"
         parcelas_lista = [
@@ -152,8 +153,8 @@ def coletar_documentos_banco():
             'texto': texto
         })
 
-    # 7. Contas a Receber (amostra representativa para RAG)
-    for cr in ContasReceber.objects.select_related('cliente').prefetch_related('tipos_receita', 'parcelas').all()[:25]:
+    # 7. Contas a Receber (amostra determinística para RAG)
+    for cr in ContasReceber.objects.select_related('cliente').prefetch_related('tipos_receita', 'parcelas').order_by('id')[:25]:
         status = 'Ativo' if cr.ativo else 'Inativo'
         receitas_str = ", ".join([tr.nome for tr in cr.tipos_receita.all()]) or "Não especificada"
         parcelas_lista = [
@@ -255,11 +256,16 @@ def executar_rag_simples(pergunta: str) -> dict:
     # Ordenar por maior pontuação de termos
     scores.sort(key=lambda x: x['score'], reverse=True)
 
-    # Se não houver correspondência exata de termos, usa os documentos principais (ex: resumo e contas)
+    # Se não houver correspondência exata de termos, usa os documentos principais (resumo + amostras)
     if not scores:
-        documentos_recuperados = docs[:5]
+        itens_recuperados = [
+            {'doc': d, 'score': 0, 'termos_encontrados': []}
+            for d in docs[-1:] + docs[:4]
+        ]
     else:
-        documentos_recuperados = [item['doc'] for item in scores[:5]]
+        itens_recuperados = scores[:5]
+
+    documentos_recuperados = [item['doc'] for item in itens_recuperados]
 
     # Montar contexto para a LLM
     contexto_linhas = []
@@ -305,13 +311,16 @@ PERGUNTA DO USUÁRIO:
         'tempo_segundos': round(fim - inicio, 2),
         'documentos_recuperados': [
             {
-                'id': doc['id'],
-                'entidade': doc['entidade'],
-                'titulo': doc['titulo'],
-                'conteudo': doc['texto'],
-                'relevancia': 'Recuperado por correspondência léxica de termos'
+                'id': item['doc']['id'],
+                'entidade': item['doc']['entidade'],
+                'titulo': item['doc']['titulo'],
+                'texto': item['doc']['texto'],
+                'conteudo': item['doc']['texto'],
+                'score': item['score'],
+                'termos_encontrados': item['termos_encontrados'],
+                'relevancia': f"Score Léxico: {item['score']}" if item['score'] > 0 else 'Contexto geral (sem correspondência exata)'
             }
-            for doc in documentos_recuperados
+            for item in itens_recuperados
         ]
     }
 
@@ -332,17 +341,26 @@ def cosine_similarity(v1, v2):
 
 def carregar_ou_atualizar_cache_embeddings(client, docs, max_novos_por_request=3):
     """
-    Mantém um cache em disco (JSON) com os vetores de embedding dos documentos.
+    Mantém um cache em memória e em disco (JSON) com os vetores de embedding dos documentos.
     Para evitar timeouts HTTP (500/504) em produção, limita a geração de novos embeddings
     a no máximo `max_novos_por_request` documentos não cacheados por requisição web.
     """
-    cache = {}
-    if os.path.exists(CACHE_EMBEDDINGS_PATH):
-        try:
-            with open(CACHE_EMBEDDINGS_PATH, 'r', encoding='utf-8') as f:
-                cache = json.load(f)
-        except Exception:
-            cache = {}
+    global _EMBEDDINGS_CACHE_MEM
+    if _EMBEDDINGS_CACHE_MEM is None:
+        _EMBEDDINGS_CACHE_MEM = {}
+        if os.path.exists(CACHE_EMBEDDINGS_PATH):
+            try:
+                with open(CACHE_EMBEDDINGS_PATH, 'r', encoding='utf-8') as f:
+                    _EMBEDDINGS_CACHE_MEM = json.load(f)
+            except Exception:
+                _EMBEDDINGS_CACHE_MEM = {}
+
+    cache = _EMBEDDINGS_CACHE_MEM
+    texto_para_embedding = {
+        v.get('texto'): v.get('embedding')
+        for v in cache.values()
+        if isinstance(v, dict) and v.get('texto') and v.get('embedding')
+    }
 
     atualizou = False
     doc_vectors = []
@@ -352,9 +370,12 @@ def carregar_ou_atualizar_cache_embeddings(client, docs, max_novos_por_request=3
         doc_id = doc['id']
         texto = doc['texto']
 
-        # 1. Se já está em cache com o mesmo texto, reaproveita instantaneamente
-        if doc_id in cache and cache[doc_id].get('texto') == texto and 'embedding' in cache[doc_id] and cache[doc_id]['embedding']:
+        # 1. Se já está em cache com o mesmo texto (por ID ou conteúdo), reaproveita instantaneamente
+        if doc_id in cache and cache[doc_id].get('texto') == texto and cache[doc_id].get('embedding'):
             vector = cache[doc_id]['embedding']
+        elif texto in texto_para_embedding:
+            vector = texto_para_embedding[texto]
+            cache[doc_id] = {'texto': texto, 'embedding': vector}
         elif novos_gerados < max_novos_por_request:
             # 2. Gera sob demanda apenas até o limite seguro para não estourar timeout web
             try:
@@ -368,7 +389,7 @@ def carregar_ou_atualizar_cache_embeddings(client, docs, max_novos_por_request=3
                     vector = resp.embedding.values
                 else:
                     vector = []
-                
+
                 if vector:
                     cache[doc_id] = {
                         'texto': texto,
@@ -517,8 +538,10 @@ PERGUNTA DO USUÁRIO:
                 'id': item['doc']['id'],
                 'entidade': item['doc']['entidade'],
                 'titulo': item['doc']['titulo'],
+                'texto': item['doc']['texto'],
                 'conteudo': item['doc']['texto'],
                 'score_percent': item['score_percent'],
+                'similaridade_percentual': item['score_percent'],
                 'relevancia': f"Similaridade Semântica: {item['score_percent']}%"
             }
             for item in top_docs
@@ -526,14 +549,12 @@ PERGUNTA DO USUÁRIO:
     }
 
 
-def reindexar_base_conhecimento():
-    """Força a reindexação e reconstrução dos embeddings da base."""
+def reindexar_base_conhecimento(max_novos=15):
+    """Atualiza incrementalmente os embeddings da base sem apagar vetores válidos já cacheados."""
     docs = coletar_documentos_banco()
     client = get_gemini_client()
-    if os.path.exists(CACHE_EMBEDDINGS_PATH):
-        try:
-            os.remove(CACHE_EMBEDDINGS_PATH)
-        except Exception:
-            pass
-    carregar_ou_atualizar_cache_embeddings(client, docs)
-    return len(docs)
+    doc_vectors = carregar_ou_atualizar_cache_embeddings(client, docs, max_novos_por_request=max_novos)
+    return {
+        'total_documentos': len(docs),
+        'total_indexados': len(doc_vectors),
+    }

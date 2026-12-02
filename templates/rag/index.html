@@ -405,7 +405,7 @@
 
         // 1. RAG Simples
         if (res.simples) {
-            document.getElementById('resp-simples').textContent = res.simples.resposta || 'Nenhuma resposta gerada.';
+            document.getElementById('resp-simples').innerHTML = formatarMarkdown(res.simples.resposta || 'Nenhuma resposta gerada.');
             document.getElementById('tempo-simples').textContent = res.simples.tempo_total_ms + ' ms';
             var fontesS = res.simples.documentos_recuperados || [];
             document.getElementById('qtd-fontes-simples').textContent = fontesS.length + ' encontrados';
@@ -413,12 +413,19 @@
             var htmlS = '';
             for (var i = 0; i < fontesS.length; i++) {
                 var docS = fontesS[i];
+                var textoS = docS.texto || docS.conteudo || '';
+                var tituloS = docS.titulo || ('Registro #' + (i + 1));
+                var entidadeS = docS.entidade || 'BD';
+                var termosS = (docS.termos_encontrados && docS.termos_encontrados.length > 0)
+                    ? (' <span class="badge bg-light text-secondary border ms-1">Termos: ' + escapeHtml(docS.termos_encontrados.join(', ')) + '</span>')
+                    : '';
                 htmlS += '<div class="doc-fonte">';
-                htmlS += '<div class="d-flex justify-content-between align-items-center mb-1">';
-                htmlS += '<span class="badge bg-light text-dark border"># ' + (i + 1) + '</span>';
+                htmlS += '<div class="d-flex justify-content-between align-items-center flex-wrap gap-1 mb-1">';
+                htmlS += '<div><span class="badge bg-light text-dark border me-1">#' + (i + 1) + '</span><span class="badge bg-secondary">' + escapeHtml(entidadeS) + '</span>' + termosS + '</div>';
                 htmlS += '<span class="badge bg-info text-dark">Score Léxico: ' + (docS.score || 0) + '</span>';
                 htmlS += '</div>';
-                htmlS += '<div class="text-secondary small">' + escapeHtml(docS.texto || '') + '</div>';
+                htmlS += '<div class="fw-bold text-dark small mb-1">' + escapeHtml(tituloS) + '</div>';
+                htmlS += '<div class="text-secondary small">' + escapeHtml(textoS) + '</div>';
                 htmlS += '</div>';
             }
             if (fontesS.length === 0) {
@@ -429,7 +436,7 @@
 
         // 2. RAG Embeddings
         if (res.embeddings) {
-            document.getElementById('resp-embeddings').textContent = res.embeddings.resposta || 'Nenhuma resposta gerada.';
+            document.getElementById('resp-embeddings').innerHTML = formatarMarkdown(res.embeddings.resposta || 'Nenhuma resposta gerada.');
             document.getElementById('tempo-embeddings').textContent = res.embeddings.tempo_total_ms + ' ms';
             var fontesE = res.embeddings.documentos_recuperados || [];
             document.getElementById('qtd-fontes-embeddings').textContent = fontesE.length + ' mais similares';
@@ -437,16 +444,20 @@
             var htmlE = '';
             for (var j = 0; j < fontesE.length; j++) {
                 var docE = fontesE[j];
-                var pct = docE.similaridade_percentual || 0;
+                var pct = docE.similaridade_percentual !== undefined ? docE.similaridade_percentual : (docE.score_percent || 0);
+                var textoE = docE.texto || docE.conteudo || '';
+                var tituloE = docE.titulo || ('Registro #' + (j + 1));
+                var entidadeE = docE.entidade || 'BD';
                 htmlE += '<div class="doc-fonte">';
-                htmlE += '<div class="d-flex justify-content-between align-items-center mb-1">';
-                htmlE += '<span class="badge bg-light text-dark border"># ' + (j + 1) + '</span>';
+                htmlE += '<div class="d-flex justify-content-between align-items-center flex-wrap gap-1 mb-1">';
+                htmlE += '<div><span class="badge bg-light text-dark border me-1">#' + (j + 1) + '</span><span class="badge bg-secondary">' + escapeHtml(entidadeE) + '</span></div>';
                 htmlE += '<span class="badge bg-primary">Similaridade: ' + pct + '%</span>';
                 htmlE += '</div>';
                 htmlE += '<div class="similarity-bar-bg">';
-                htmlE += '<div class="similarity-bar-fill" style="width: ' + pct + '%;"></div>';
+                htmlE += '<div class="similarity-bar-fill" style="width: ' + Math.min(100, Math.max(0, pct)) + '%;"></div>';
                 htmlE += '</div>';
-                htmlE += '<div class="text-secondary small mt-1">' + escapeHtml(docE.texto || '') + '</div>';
+                htmlE += '<div class="fw-bold text-dark small mt-1">' + escapeHtml(tituloE) + '</div>';
+                htmlE += '<div class="text-secondary small mt-1">' + escapeHtml(textoE) + '</div>';
                 htmlE += '</div>';
             }
             if (fontesE.length === 0) {
@@ -455,12 +466,28 @@
             document.getElementById('fontes-embeddings').innerHTML = htmlE;
         }
 
-        var totalTempo = (res.embeddings ? res.embeddings.tempo_total_ms : 0) || (res.simples ? res.simples.tempo_total_ms : 0);
-        document.getElementById('lbl-tempo-total').textContent = 'Tempo: ' + totalTempo + ' ms';
+        var tS = res.simples ? (res.simples.tempo_total_ms || 0) : 0;
+        var tE = res.embeddings ? (res.embeddings.tempo_total_ms || 0) : 0;
+        var totalTempo = Math.max(tS, tE);
+        document.getElementById('lbl-tempo-total').textContent = 'Tempo: ' + (totalTempo / 1000).toFixed(2) + 's';
 
         boxResultados.classList.remove('d-none');
         boxResultados.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
+
+    function formatarMarkdown(texto) {
+        var seguro = escapeHtml(texto || '');
+        seguro = seguro.replace(/^###\s+(.+)$/gm, '<strong class="d-block mt-2 mb-1 text-primary">$1</strong>');
+        seguro = seguro.replace(/^##\s+(.+)$/gm, '<strong class="d-block mt-2 mb-1 fs-6 text-dark">$1</strong>');
+        seguro = seguro.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+        return seguro;
+    }
+
+    txtPergunta.addEventListener('keydown', function(e) {
+        if (e.ctrlKey && e.key === 'Enter') {
+            btnConsultar.click();
+        }
+    });
 
     // Ação: Reindexar Embeddings
     btnReindexar.addEventListener('click', function() {

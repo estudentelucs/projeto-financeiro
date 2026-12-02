@@ -91,7 +91,7 @@ class ContasPagarForm(forms.ModelForm):
     data_vencimento_parcela = forms.DateField(
         label='Data de Vencimento (1ª Parcela)',
         required=False,
-        widget=forms.DateInput(attrs={'class': 'form-control', 'type': 'date'})
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={'class': 'form-control', 'type': 'date'})
     )
 
     class Meta:
@@ -101,7 +101,7 @@ class ContasPagarForm(forms.ModelForm):
             'fornecedor': forms.Select(attrs={'class': 'form-select'}),
             'faturado': forms.Select(attrs={'class': 'form-select'}),
             'numero_nota_fiscal': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ex: 12345'}),
-            'data_emissao': forms.DateInput(attrs={'class': 'form-control', 'type': 'date'}),
+            'data_emissao': forms.DateInput(format='%Y-%m-%d', attrs={'class': 'form-control', 'type': 'date'}),
             'valor_total': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01', 'placeholder': '0.00'}),
             'tipos_despesa': forms.SelectMultiple(attrs={'class': 'form-select', 'size': 5}),
             'descricao_produtos': forms.Textarea(attrs={'class': 'form-control', 'rows': 3, 'placeholder': 'Descrição dos produtos'}),
@@ -120,7 +120,7 @@ class ContasReceberForm(forms.ModelForm):
     data_vencimento_parcela = forms.DateField(
         label='Data de Vencimento (1ª Parcela)',
         required=False,
-        widget=forms.DateInput(attrs={'class': 'form-control', 'type': 'date'})
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={'class': 'form-control', 'type': 'date'})
     )
 
     class Meta:
@@ -129,7 +129,7 @@ class ContasReceberForm(forms.ModelForm):
         widgets = {
             'cliente': forms.Select(attrs={'class': 'form-select'}),
             'numero_documento': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ex: DOC-987'}),
-            'data_emissao': forms.DateInput(attrs={'class': 'form-control', 'type': 'date'}),
+            'data_emissao': forms.DateInput(format='%Y-%m-%d', attrs={'class': 'form-control', 'type': 'date'}),
             'valor_total': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01', 'placeholder': '0.00'}),
             'tipos_receita': forms.SelectMultiple(attrs={'class': 'form-select', 'size': 5}),
             'descricao': forms.Textarea(attrs={'class': 'form-control', 'rows': 3, 'placeholder': 'Descrição do recebimento'}),

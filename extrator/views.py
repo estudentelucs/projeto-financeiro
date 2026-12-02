@@ -245,8 +245,10 @@ def lancar_movimento(request):
         elif isinstance(classif, str):
             cat_nome = classif
 
-        despesa_obj = TipoDespesa.objects.filter(nome__icontains=subcat_nome).first()
-        if not despesa_obj:
+        despesa_obj = None
+        if subcat_nome:
+            despesa_obj = TipoDespesa.objects.filter(nome__icontains=subcat_nome).first()
+        if not despesa_obj and cat_nome:
             despesa_obj = TipoDespesa.objects.filter(categoria__icontains=cat_nome).first()
 
         if not despesa_obj:

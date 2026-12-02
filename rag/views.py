@@ -1,5 +1,6 @@
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from django.shortcuts import render
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
@@ -14,7 +15,6 @@ from .services import (
 
 def index(request):
     """Página principal do Agente Inteligente - Consulta com RAG (UniRV - 3ª Etapa)."""
-    # Conta documentos na base para exibir no cabeçalho
     try:
         docs = coletar_documentos_banco()
         total_docs = len(docs)
@@ -24,6 +24,20 @@ def index(request):
     return render(request, 'rag/index.html', {
         'total_docs': total_docs
     })
+
+
+def _rodar_simples(pergunta):
+    inicio_s = time.time()
+    res = executar_rag_simples(pergunta)
+    res['tempo_total_ms'] = int((time.time() - inicio_s) * 1000)
+    return res
+
+
+def _rodar_embeddings(pergunta):
+    inicio_e = time.time()
+    res = executar_rag_embeddings(pergunta)
+    res['tempo_total_ms'] = int((time.time() - inicio_e) * 1000)
+    return res
 
 
 @csrf_exempt
@@ -45,17 +59,19 @@ def consultar_api(request):
 
         resultado = {}
 
-        if tipo in ['simples', 'ambos']:
-            inicio_s = time.time()
-            res_simples = executar_rag_simples(pergunta)
-            res_simples['tempo_total_ms'] = int((time.time() - inicio_s) * 1000)
-            resultado['simples'] = res_simples
-
-        if tipo in ['embeddings', 'ambos']:
-            inicio_e = time.time()
-            res_emb = executar_rag_embeddings(pergunta)
-            res_emb['tempo_total_ms'] = int((time.time() - inicio_e) * 1000)
-            resultado['embeddings'] = res_emb
+        if tipo == 'ambos':
+            # Executa RAG Simples e RAG Embeddings em paralelo para metade do tempo de resposta
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                fut_simples = executor.submit(_rodar_simples, pergunta)
+                fut_emb = executor.submit(_rodar_embeddings, pergunta)
+                resultado['simples'] = fut_simples.result()
+                resultado['embeddings'] = fut_emb.result()
+        elif tipo == 'simples':
+            resultado['simples'] = _rodar_simples(pergunta)
+        elif tipo == 'embeddings':
+            resultado['embeddings'] = _rodar_embeddings(pergunta)
+        else:
+            return JsonResponse({'sucesso': False, 'erro': 'Tipo de consulta inválido. Use simples, embeddings ou ambos.'}, status=400)
 
         return JsonResponse({
             'sucesso': True,
@@ -73,16 +89,19 @@ def consultar_api(request):
 @csrf_exempt
 @require_http_methods(['POST'])
 def reindexar_api(request):
-    """Endpoint para forçar a reindexação da base de conhecimento com novos embeddings."""
+    """Endpoint para atualizar incrementalmente a base de conhecimento com novos embeddings."""
     try:
         inicio = time.time()
-        docs = reindexar_base_conhecimento()
+        info = reindexar_base_conhecimento(max_novos=15)
         tempo_segundos = round(time.time() - inicio, 2)
+        total_docs = info['total_documentos']
+        total_idx = info['total_indexados']
         return JsonResponse({
             'sucesso': True,
-            'total_documentos': len(docs),
+            'total_documentos': total_docs,
+            'total_indexados': total_idx,
             'tempo_segundos': tempo_segundos,
-            'mensagem': f'{len(docs)} documentos reindexados com sucesso no banco vetorial!'
+            'mensagem': f'{total_idx} de {total_docs} documentos indexados no banco vetorial com sucesso!'
         })
     except Exception as e:
         return JsonResponse({'sucesso': False, 'erro': f'Erro ao reindexar embeddings: {str(e)}'}, status=500)
