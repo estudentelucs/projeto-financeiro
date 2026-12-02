@@ -3,6 +3,8 @@ import json
 import time
 import math
 import re
+import unicodedata
+from datetime import date
 from decimal import Decimal
 from django.conf import settings
 from google import genai
@@ -11,6 +13,24 @@ from core.models import (
     TipoDespesa, TipoReceita,
     ContasPagar, ContasReceber, Parcela
 )
+
+MESES_PT = {
+    1: 'Janeiro', 2: 'Fevereiro', 3: 'Março', 4: 'Abril',
+    5: 'Maio', 6: 'Junho', 7: 'Julho', 8: 'Agosto',
+    9: 'Setembro', 10: 'Outubro', 11: 'Novembro', 12: 'Dezembro'
+}
+
+
+def formatar_data_extenso(dt):
+    if not dt:
+        return 'N/A'
+    return f"{dt.strftime('%d/%m/%Y')} ({MESES_PT.get(dt.month, '')} de {dt.year})"
+
+
+def remover_acentos(texto):
+    if not texto:
+        return ''
+    return ''.join(c for c in unicodedata.normalize('NFD', texto) if unicodedata.category(c) != 'Mn')
 
 # Caminho para o cache de embeddings e cache em memória do processo
 CACHE_EMBEDDINGS_PATH = os.path.join(settings.BASE_DIR, 'rag_embeddings_cache.json')
@@ -44,7 +64,7 @@ def coletar_documentos_banco():
     docs = []
 
     # 1. Fornecedores (amostra determinística para RAG)
-    for f in Fornecedor.objects.order_by('id')[:15]:
+    for f in Fornecedor.objects.order_by('id')[:10]:
         status = 'Ativo' if f.ativo else 'Inativo'
         texto = (
             f"TIPO: CADASTRO DE FORNECEDOR | ID: {f.id} | Razão Social: {f.razao_social} | "
@@ -61,7 +81,7 @@ def coletar_documentos_banco():
         })
 
     # 2. Clientes (amostra determinística para RAG)
-    for c in Cliente.objects.order_by('id')[:15]:
+    for c in Cliente.objects.order_by('id')[:10]:
         status = 'Ativo' if c.ativo else 'Inativo'
         doc_num = c.cpf or c.cnpj or 'N/A'
         texto = (
@@ -78,7 +98,7 @@ def coletar_documentos_banco():
         })
 
     # 3. Faturados (amostra determinística para RAG)
-    for fat in Faturado.objects.order_by('id')[:15]:
+    for fat in Faturado.objects.order_by('id')[:10]:
         status = 'Ativo' if fat.ativo else 'Inativo'
         texto = (
             f"TIPO: CADASTRO DE FATURADO (Pessoa Destinatária da Nota Fiscal) | ID: {fat.id} | "
@@ -124,22 +144,22 @@ def coletar_documentos_banco():
             'texto': texto
         })
 
-    # 6. Contas a Pagar (amostra determinística para RAG)
+    # 6. Contas a Pagar (amostra determinística para RAG com datas por extenso)
     for cp in ContasPagar.objects.select_related('fornecedor', 'faturado').prefetch_related('tipos_despesa', 'parcelas').order_by('id')[:25]:
         status = 'Ativo' if cp.ativo else 'Inativo'
         despesas_str = ", ".join([f"{td.categoria} - {td.nome}" for td in cp.tipos_despesa.all()]) or "Não especificada"
         parcelas_lista = [
-            f"Parcela {p.numero_parcela}: R$ {p.valor:.2f} com vencimento em {p.data_vencimento.strftime('%d/%m/%Y')} (Pago: {'Sim' if p.pago else 'Não'})"
+            f"Parcela {p.numero_parcela}: R$ {p.valor:.2f} com vencimento em {formatar_data_extenso(p.data_vencimento)} (Pago: {'Sim' if p.pago else 'Não'})"
             for p in cp.parcelas.all()
         ]
         parcelas_str = " | ".join(parcelas_lista) if parcelas_lista else "Sem parcelas registradas"
 
         texto = (
-            f"TIPO: MOVIMENTO DE CONTAS A PAGAR | ID: {cp.id} | Número da Nota Fiscal: {cp.numero_nota_fiscal} | "
-            f"Data de Emissão: {cp.data_emissao.strftime('%d/%m/%Y')} | "
+            f"TIPO: MOVIMENTO DE CONTAS A PAGAR (NOTA FISCAL) | ID: {cp.id} | Número da Nota Fiscal: {cp.numero_nota_fiscal} | "
+            f"Data de Emissão: {formatar_data_extenso(cp.data_emissao)} | "
             f"Fornecedor: {cp.fornecedor.razao_social} (CNPJ: {cp.fornecedor.cnpj}) | "
             f"Faturado para: {cp.faturado.nome_completo} (CPF: {cp.faturado.cpf}) | "
-            f"Valor Total da Conta: R$ {cp.valor_total:.2f} | "
+            f"Valor Total da Nota Fiscal: R$ {cp.valor_total:.2f} | "
             f"Classificação das Despesas: {despesas_str} | "
             f"Descrição dos Produtos e Serviços: {cp.descricao_produtos} | "
             f"Detalhamento das Parcelas: {parcelas_str} | "
@@ -154,18 +174,18 @@ def coletar_documentos_banco():
         })
 
     # 7. Contas a Receber (amostra determinística para RAG)
-    for cr in ContasReceber.objects.select_related('cliente').prefetch_related('tipos_receita', 'parcelas').order_by('id')[:25]:
+    for cr in ContasReceber.objects.select_related('cliente').prefetch_related('tipos_receita', 'parcelas').order_by('id')[:10]:
         status = 'Ativo' if cr.ativo else 'Inativo'
         receitas_str = ", ".join([tr.nome for tr in cr.tipos_receita.all()]) or "Não especificada"
         parcelas_lista = [
-            f"Parcela {p.numero_parcela}: R$ {p.valor:.2f} com vencimento em {p.data_vencimento.strftime('%d/%m/%Y')} (Pago: {'Sim' if p.pago else 'Não'})"
+            f"Parcela {p.numero_parcela}: R$ {p.valor:.2f} com vencimento em {formatar_data_extenso(p.data_vencimento)} (Pago: {'Sim' if p.pago else 'Não'})"
             for p in cr.parcelas.all()
         ]
         parcelas_str = " | ".join(parcelas_lista) if parcelas_lista else "Sem parcelas registradas"
 
         texto = (
             f"TIPO: MOVIMENTO DE CONTAS A RECEBER | ID: {cr.id} | Número do Documento: {cr.numero_documento} | "
-            f"Data de Emissão: {cr.data_emissao.strftime('%d/%m/%Y')} | "
+            f"Data de Emissão: {formatar_data_extenso(cr.data_emissao)} | "
             f"Cliente: {cr.cliente.nome_completo} | "
             f"Valor Total a Receber: R$ {cr.valor_total:.2f} | "
             f"Classificação da Receita: {receitas_str} | "
@@ -182,10 +202,11 @@ def coletar_documentos_banco():
         })
 
     # 8. Documento Resumo Consolidado do Sistema
-    total_cp = ContasPagar.objects.filter(ativo=True).count()
-    soma_cp = sum(cp.valor_total for cp in ContasPagar.objects.filter(ativo=True)) or Decimal('0.00')
+    todas_cp = list(ContasPagar.objects.filter(ativo=True).select_related('fornecedor', 'faturado').prefetch_related('tipos_despesa', 'parcelas'))
+    total_cp = len(todas_cp)
+    soma_cp = sum((cp.valor_total for cp in todas_cp), Decimal('0.00'))
     total_cr = ContasReceber.objects.filter(ativo=True).count()
-    soma_cr = sum(cr.valor_total for cr in ContasReceber.objects.filter(ativo=True)) or Decimal('0.00')
+    soma_cr = sum((cr.valor_total for cr in ContasReceber.objects.filter(ativo=True)), Decimal('0.00'))
     total_fornecedores = Fornecedor.objects.filter(ativo=True).count()
     total_clientes = Cliente.objects.filter(ativo=True).count()
 
@@ -203,6 +224,101 @@ def coletar_documentos_banco():
         'titulo': 'Resumo Geral Consolidado do Sistema Financeiro',
         'texto': resumo_texto
     })
+
+    # 9. Resumo Dinâmico de Notas Fiscais Emitidas por Mês (ex: Setembro de 2025)
+    nfs_por_mes = {}
+    for cp in todas_cp:
+        chave_mes = (cp.data_emissao.year, cp.data_emissao.month)
+        nfs_por_mes.setdefault(chave_mes, []).append(cp)
+
+    for (ano, mes), lista_mes in sorted(nfs_por_mes.items()):
+        if ano == 2025:
+            nome_mes = MESES_PT.get(mes, str(mes))
+            total_pago_mes = Decimal('0.00')
+            total_emitido_mes = Decimal('0.00')
+            por_fornecedor = {}
+            detalhes_nfs = []
+            for cp in lista_mes:
+                total_emitido_mes += cp.valor_total
+                pago_cp = sum((p.valor for p in cp.parcelas.all() if p.pago), Decimal('0.00'))
+                total_pago_mes += pago_cp
+                por_fornecedor[cp.fornecedor.razao_social] = por_fornecedor.get(cp.fornecedor.razao_social, Decimal('0.00')) + cp.valor_total
+                detalhes_nfs.append(f"NF {cp.numero_nota_fiscal} ({cp.fornecedor.razao_social}, Valor: R$ {cp.valor_total:.2f}, Pago: R$ {pago_cp:.2f})")
+            maior_forn = max(por_fornecedor.items(), key=lambda x: x[1])
+            texto_mes = (
+                f"TIPO: RELATÓRIO MENSAL DE NOTAS FISCAIS EMITIDAS EM {nome_mes.upper()} DE {ano} | "
+                f"Período: {nome_mes} de {ano} ({mes:02d}/{ano}) | "
+                f"Quantidade de Notas Fiscais emitidas: {len(lista_mes)} | "
+                f"Valor total emitido no mês de {nome_mes} de {ano}: R$ {total_emitido_mes:.2f} | "
+                f"Valor total pago em Notas Fiscais emitidas no mês de {nome_mes} de {ano}: R$ {total_pago_mes:.2f} | "
+                f"Fornecedor responsável pelo maior valor nesse período: {maior_forn[0]} com R$ {maior_forn[1]:.2f} | "
+                f"Notas Fiscais do período: " + "; ".join(detalhes_nfs)
+            )
+            docs.append({
+                'id': f"resumo_mensal_{ano}_{mes:02d}",
+                'entidade': 'Relatório Mensal',
+                'referencia_id': ano * 100 + mes,
+                'titulo': f"Relatório de Notas Fiscais Emitidas em {nome_mes} de {ano}",
+                'texto': texto_mes
+            })
+
+    # 10. Resumo Dinâmico de Maiores Despesas por Categoria (ex: INSUMOS AGRÍCOLAS)
+    maior_por_cat = {}
+    for cp in todas_cp:
+        for td in cp.tipos_despesa.all():
+            cat = td.categoria
+            if cat not in maior_por_cat or cp.valor_total > maior_por_cat[cat].valor_total:
+                maior_por_cat[cat] = cp
+
+    for cat, cp_max in sorted(maior_por_cat.items()):
+        texto_cat = (
+            f"TIPO: MAIOR DESPESA POR CATEGORIA ({cat}) | "
+            f"A despesa de {cat} com o maior valor de Nota Fiscal total no banco de dados é a Nota Fiscal {cp_max.numero_nota_fiscal} | "
+            f"Valor Total da Nota Fiscal: R$ {cp_max.valor_total:.2f} | "
+            f"Fornecedor: {cp_max.fornecedor.razao_social} | "
+            f"Data de Emissão: {formatar_data_extenso(cp_max.data_emissao)} | "
+            f"Descrição completa dos produtos e aplicação: {cp_max.descricao_produtos}"
+        )
+        cat_slug = re.sub(r'[^a-z0-9]+', '_', remover_acentos(cat.lower())).strip('_')
+        docs.append({
+            'id': f"resumo_maior_categoria_{cat_slug}",
+            'entidade': 'Ranking por Categoria',
+            'referencia_id': cp_max.id,
+            'titulo': f"Maior Nota Fiscal da Categoria {cat}: NF {cp_max.numero_nota_fiscal} (R$ {cp_max.valor_total:.2f})",
+            'texto': texto_cat
+        })
+
+    # 11. Resumo Dinâmico de Parcelas a Vencer por Faturado (para Faturados com parcelas em aberto em 2025)
+    faturados_2025 = {}
+    for cp in todas_cp:
+        if cp.data_emissao.year == 2025:
+            faturados_2025.setdefault(cp.faturado, []).append(cp)
+
+    for fat, lista_cps in faturados_2025.items():
+        parcelas_abertas_out = []
+        soma_out = Decimal('0.00')
+        for cp in lista_cps:
+            for p in cp.parcelas.all():
+                if not p.pago and p.data_vencimento >= date(2025, 10, 1):
+                    soma_out += p.valor
+                    parcelas_abertas_out.append(
+                        f"NF {cp.numero_nota_fiscal} - Parcela {p.numero_parcela}: R$ {p.valor:.2f} (Vencimento: {formatar_data_extenso(p.data_vencimento)})"
+                    )
+        if parcelas_abertas_out:
+            texto_fat = (
+                f"TIPO: RELATÓRIO DE PARCELAS A VENCER DO FATURADO {fat.nome_completo} (CPF {fat.cpf}) | "
+                f"Faturado: {fat.nome_completo} | CPF: {fat.cpf} | "
+                f"Soma total dos valores das parcelas que ainda vencerão a partir de Outubro de 2025: R$ {soma_out:.2f} | "
+                f"Quantidade de parcelas a vencer a partir de Outubro de 2025: {len(parcelas_abertas_out)} | "
+                f"Detalhamento: " + "; ".join(parcelas_abertas_out)
+            )
+            docs.append({
+                'id': f"resumo_parcelas_faturado_{fat.id}",
+                'entidade': 'Parcelas por Faturado',
+                'referencia_id': fat.id,
+                'titulo': f"Parcelas a Vencer a partir de Outubro/2025 - {fat.nome_completo} (CPF {fat.cpf})",
+                'texto': texto_fat
+            })
 
     return docs
 
@@ -229,23 +345,25 @@ def executar_rag_simples(pergunta: str) -> dict:
             'metodo': 'RAG Simples (Busca Textual / Léxica)'
         }
 
-    # Limpar e tokenizar pergunta para extrair termos de busca
-    palavras_pergunta = re.findall(r'\b[a-zA-Z0-9À-ÿ]{3,}\b', pergunta.lower())
-    termos_busca = [p for p in palavras_pergunta if p not in STOPWORDS_PT]
+    # Limpar e tokenizar pergunta para extrair termos de busca (sem acento + preservação de CPF/números)
+    pergunta_norm = remover_acentos(pergunta.lower())
+    cpfs_cnpjs = re.findall(r'\d{3}\.\d{3}\.\d{3}-\d{2}|\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}', pergunta)
+    palavras_pergunta = re.findall(r'\b[a-z0-9]{3,}\b', pergunta_norm)
+    termos_busca = list(dict.fromkeys([p for p in palavras_pergunta if p not in STOPWORDS_PT] + cpfs_cnpjs))
 
-    # Pontuação por ocorrência de termos (TF simples)
+    # Pontuação por ocorrência de termos + diversidade de termos distintos (TF + cobertura)
     scores = []
     for doc in docs:
-        texto_lower = doc['texto'].lower()
+        texto_norm = remover_acentos(doc['texto'].lower())
         score = 0
         termos_encontrados = []
         for termo in termos_busca:
-            ocorrencias = texto_lower.count(termo)
+            ocorrencias = texto_norm.count(termo.lower())
             if ocorrencias > 0:
-                score += ocorrencias
+                peso = 5 if (termo in cpfs_cnpjs or termo.isdigit()) else 2
+                score += peso + min(ocorrencias, 3)
                 termos_encontrados.append(termo)
 
-        # Se houver termo encontrado ou busca for ampla
         if score > 0:
             scores.append({
                 'doc': doc,
@@ -253,17 +371,17 @@ def executar_rag_simples(pergunta: str) -> dict:
                 'termos_encontrados': termos_encontrados
             })
 
-    # Ordenar por maior pontuação de termos
-    scores.sort(key=lambda x: x['score'], reverse=True)
+    # Ordenar por maior quantidade de termos distintos e maior pontuação
+    scores.sort(key=lambda x: (len(x['termos_encontrados']), x['score']), reverse=True)
 
     # Se não houver correspondência exata de termos, usa os documentos principais (resumo + amostras)
     if not scores:
         itens_recuperados = [
             {'doc': d, 'score': 0, 'termos_encontrados': []}
-            for d in docs[-1:] + docs[:4]
+            for d in docs[-3:] + docs[:5]
         ]
     else:
-        itens_recuperados = scores[:5]
+        itens_recuperados = scores[:8]
 
     documentos_recuperados = [item['doc'] for item in itens_recuperados]
 
@@ -482,8 +600,8 @@ def executar_rag_embeddings(pergunta: str) -> dict:
     # Ordenar pelos mais similares (maior cosseno)
     similaridades.sort(key=lambda x: x['score'], reverse=True)
 
-    # Selecionar Top-5 mais similares semanticamente
-    top_docs = similaridades[:5]
+    # Selecionar Top-8 mais similares semanticamente
+    top_docs = similaridades[:8]
 
     # 4. Montar contexto semântico com pontuações
     contexto_linhas = []

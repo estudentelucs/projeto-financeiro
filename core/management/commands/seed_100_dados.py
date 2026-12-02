@@ -76,7 +76,55 @@ class Command(BaseCommand):
                 ('Uberlândia', 'MG', '38400-000')
             ]
 
-            # 2. 100 FORNECEDORES
+            # 2. 100 FORNECEDORES (incluindo fornecedores dedicados dos cenários de avaliação)
+            fornecedores_especiais = [
+                Fornecedor(
+                    razao_social="Distribuidora PetroAgro Combustíveis S/A",
+                    nome_fantasia="PetroAgro Combustíveis",
+                    cnpj="11.222.333/0001-44",
+                    email="financeiro@petroagro.com.br",
+                    telefone="(64) 3611-2025",
+                    endereco="Av. Presidente Vargas, nº 1500, Distrito Agroindustrial, Rio Verde - GO",
+                    ativo=True
+                ),
+                Fornecedor(
+                    razao_social="AgroCerrado Máquinas e Peças Ltda",
+                    nome_fantasia="AgroCerrado Máquinas",
+                    cnpj="11.333.444/0001-55",
+                    email="vendas@agrocerrado.com.br",
+                    telefone="(64) 3612-3030",
+                    endereco="Rodovia BR-060, Km 382, Rio Verde - GO",
+                    ativo=True
+                ),
+                Fornecedor(
+                    razao_social="Sementes Planalto Verde Ltda",
+                    nome_fantasia="Planalto Verde Sementes",
+                    cnpj="11.444.555/0001-66",
+                    email="comercial@planaltoverde.com.br",
+                    telefone="(64) 3613-4040",
+                    endereco="Av. Universitária, nº 890, Rio Verde - GO",
+                    ativo=True
+                ),
+                Fornecedor(
+                    razao_social="BioDefensivos Cerrado Forte S/A",
+                    nome_fantasia="Cerrado Forte Defensivos",
+                    cnpj="11.555.666/0001-77",
+                    email="contato@cerradoforte.agr.br",
+                    telefone="(64) 3614-5050",
+                    endereco="Anel Viário, Lote 12, Setor Industrial, Rio Verde - GO",
+                    ativo=True
+                ),
+                Fornecedor(
+                    razao_social="Calcário & Solo Brasil Mineradora Ltda",
+                    nome_fantasia="Solo Brasil Corretivos",
+                    cnpj="11.666.777/0001-88",
+                    email="pedidos@solobrasil.com.br",
+                    telefone="(64) 3615-6060",
+                    endereco="Rodovia GO-174, Km 18, Montividiu - GO",
+                    ativo=True
+                ),
+            ]
+
             segmentos_fornec = [
                 'Agropecuária', 'Fertilizantes', 'Sementes', 'Tratores & Máquinas',
                 'Combustíveis & Lubrificantes', 'Peças Agrícolas', 'BioDefensivos',
@@ -93,8 +141,8 @@ class Command(BaseCommand):
                 'União Agro', 'AgroSul', 'Rio Bonito', 'Campos Dourados', 'Nova Era'
             ]
 
-            fornecedores_lista = []
-            for i in range(1, 101):
+            fornecedores_lista = list(fornecedores_especiais)
+            for i in range(1, 96):
                 seg = segmentos_fornec[i % len(segmentos_fornec)]
                 nom = nomes_proprios[(i * 3) % len(nomes_proprios)]
                 suf = sufixos_empresa[i % len(sufixos_empresa)]
@@ -156,7 +204,7 @@ class Command(BaseCommand):
             clientes_objs = Cliente.objects.bulk_create(clientes_lista)
             self.stdout.write(f"- Clientes criados: {len(clientes_objs)}")
 
-            # 4. 100 FATURADOS
+            # 4. 100 FATURADOS (incluindo BELTRANO DE SOUZA - CPF 111.111.111-11)
             primeiros_nomes = [
                 'Lucas', 'José', 'Antônio', 'Carlos', 'Mariana', 'Fernando', 'João', 'Paulo',
                 'Marcos', 'Rafael', 'Ana Paula', 'Juliana', 'Rodrigo', 'Marcelo', 'Eduardo',
@@ -169,8 +217,17 @@ class Command(BaseCommand):
                 'Gomes Nogueira', 'Teixeira de Andrade', 'Araújo Fontes', 'Dias Cavalcanti'
             ]
 
-            faturados_lista = []
-            for i in range(1, 101):
+            faturados_lista = [
+                Faturado(
+                    nome_completo="BELTRANO DE SOUZA",
+                    cpf="111.111.111-11",
+                    email="beltrano.souza@produtorrural.agr.br",
+                    telefone="(64) 99911-1111",
+                    endereco="Fazenda Santa Rita, Zona Rural, Rio Verde - GO",
+                    ativo=True
+                )
+            ]
+            for i in range(1, 100):
                 p_nome = primeiros_nomes[i % len(primeiros_nomes)]
                 s_nome = sobrenomes[(i * 3) % len(sobrenomes)]
                 nome_fat = f"{p_nome} {s_nome} #{i:02d}"
@@ -229,15 +286,158 @@ class Command(BaseCommand):
 
             data_base = date(2026, 6, 1)
             contas_pagar_lista = []
-            relacoes_despesa = []
 
-            for i in range(1, 101):
+            # Helper para localizar TipoDespesa específico
+            def achar_despesa(cat_sub, nome_sub=None):
+                for d in tipos_despesa_objs:
+                    if cat_sub.lower() in d.categoria.lower():
+                        if not nome_sub or nome_sub.lower() in d.nome.lower():
+                            return d
+                return tipos_despesa_objs[0]
+
+            beltrano = faturados_objs[0]        # BELTRANO DE SOUZA (111.111.111-11)
+            faturado_padrao = faturados_objs[1]
+            forn_petro = fornecedores_objs[0]   # Distribuidora PetroAgro Combustíveis S/A
+            forn_agro = fornecedores_objs[1]    # AgroCerrado Máquinas e Peças Ltda
+            forn_sem = fornecedores_objs[2]     # Sementes Planalto Verde Ltda
+            forn_bio = fornecedores_objs[3]     # BioDefensivos Cerrado Forte S/A
+            forn_calc = fornecedores_objs[4]    # Calcário & Solo Brasil Mineradora Ltda
+
+            # --- 7 NOTAS FISCAIS DEDICADAS AOS CENÁRIOS DE TESTE / AVALIAÇÃO ---
+            especiais_cfg = [
+                # Cenário 4 (Setembro de 2025 - NF 1: R$ 45.000,00 PAGA)
+                {
+                    'conta': ContasPagar(
+                        fornecedor=forn_agro,
+                        faturado=faturado_padrao,
+                        numero_nota_fiscal='NF-20250901',
+                        data_emissao=date(2025, 9, 5),
+                        descricao_produtos='Peças de reposição, correias agrícolas, filtros hidráulicos e revisão mecânica de colheitadeira.',
+                        valor_total=Decimal('45000.00'),
+                        observacoes='Nota Fiscal emitida em Setembro de 2025 - quitada integralmente.',
+                        ativo=True
+                    ),
+                    'despesas': [achar_despesa('Manutenção e Operação', 'Peças')],
+                    'parcelas': [
+                        (1, Decimal('45000.00'), date(2025, 9, 20), date(2025, 9, 20), True),
+                    ]
+                },
+                # Cenário 4 (Setembro de 2025 - NF 2: R$ 120.000,00 PAGA - MAIOR VALOR DE SET/2025)
+                {
+                    'conta': ContasPagar(
+                        fornecedor=forn_petro,
+                        faturado=faturado_padrao,
+                        numero_nota_fiscal='NF-20250902',
+                        data_emissao=date(2025, 9, 15),
+                        descricao_produtos='20.000 litros de Óleo Diesel S-10 a granel e óleos lubrificantes sintéticos para abastecimento da frota agrícola.',
+                        valor_total=Decimal('120000.00'),
+                        observacoes='Maior Nota Fiscal emitida e paga em Setembro de 2025.',
+                        ativo=True
+                    ),
+                    'despesas': [achar_despesa('Manutenção e Operação', 'Combustíveis')],
+                    'parcelas': [
+                        (1, Decimal('120000.00'), date(2025, 9, 28), date(2025, 9, 28), True),
+                    ]
+                },
+                # Cenário 4 (Setembro de 2025 - NF 3: R$ 35.000,00 PAGA)
+                {
+                    'conta': ContasPagar(
+                        fornecedor=forn_sem,
+                        faturado=faturado_padrao,
+                        numero_nota_fiscal='NF-20250903',
+                        data_emissao=date(2025, 9, 22),
+                        descricao_produtos='100 sacos de Sementes de Soja certificadas de ciclo precoce para plantio de safra.',
+                        valor_total=Decimal('35000.00'),
+                        observacoes='Nota Fiscal emitida em Setembro de 2025 - quitada integralmente.',
+                        ativo=True
+                    ),
+                    'despesas': [achar_despesa('Insumos Agrícolas', 'Sementes')],
+                    'parcelas': [
+                        (1, Decimal('35000.00'), date(2025, 9, 30), date(2025, 9, 30), True),
+                    ]
+                },
+                # Cenário 5 (BELTRANO DE SOUZA - CPF 111.111.111-11 - NF 1: 1 parcela paga Set/25 + 2 a vencer Out/Nov 25 = R$ 20.000 a vencer)
+                {
+                    'conta': ContasPagar(
+                        fornecedor=forn_agro,
+                        faturado=beltrano,
+                        numero_nota_fiscal='NF-20250810',
+                        data_emissao=date(2025, 8, 15),
+                        descricao_produtos='Kit de manutenção de plantadeira, discos de corte, rolamentos e molas de pressão.',
+                        valor_total=Decimal('30000.00'),
+                        observacoes='Faturado para BELTRANO DE SOUZA (CPF 111.111.111-11) em 3 parcelas mensais.',
+                        ativo=True
+                    ),
+                    'despesas': [achar_despesa('Manutenção e Operação', 'Manutenção')],
+                    'parcelas': [
+                        (1, Decimal('10000.00'), date(2025, 9, 15), date(2025, 9, 15), True),
+                        (2, Decimal('10000.00'), date(2025, 10, 15), None, False),
+                        (3, Decimal('10000.00'), date(2025, 11, 15), None, False),
+                    ]
+                },
+                # Cenário 5 (BELTRANO DE SOUZA - CPF 111.111.111-11 - NF 2: 2 parcelas a vencer Out/Dez 25 = R$ 25.000 a vencer -> Total = R$ 45.000)
+                {
+                    'conta': ContasPagar(
+                        fornecedor=forn_petro,
+                        faturado=beltrano,
+                        numero_nota_fiscal='NF-20250820',
+                        data_emissao=date(2025, 8, 25),
+                        descricao_produtos='4.000 litros de Óleo Diesel S-10 e filtros separadores de combustível para geradores.',
+                        valor_total=Decimal('25000.00'),
+                        observacoes='Faturado para BELTRANO DE SOUZA (CPF 111.111.111-11) com 2 parcelas a vencer a partir de Outubro de 2025.',
+                        ativo=True
+                    ),
+                    'despesas': [achar_despesa('Manutenção e Operação', 'Combustíveis')],
+                    'parcelas': [
+                        (1, Decimal('12500.00'), date(2025, 10, 20), None, False),
+                        (2, Decimal('12500.00'), date(2025, 12, 20), None, False),
+                    ]
+                },
+                # Cenário 6 (RAG Semântico: Classificada como MANUTENÇÃO E OPERAÇÃO com itens corretivos/neutralizadores de solo)
+                {
+                    'conta': ContasPagar(
+                        fornecedor=forn_calc,
+                        faturado=faturado_padrao,
+                        numero_nota_fiscal='NF-20250830',
+                        data_emissao=date(2025, 8, 18),
+                        descricao_produtos='40 toneladas de Calcário Dolomítico Agrícola (Corretivo de Acidez e Neutralizador de pH do Solo) e Gesso Agrícola Condicionador de Solo aplicados na melhoria do solo e manutenção operacional de áreas de plantio.',
+                        valor_total=Decimal('28400.00'),
+                        observacoes='Nota Fiscal classificada em MANUTENÇÃO E OPERAÇÃO contendo corretivos e neutralizadores usados para melhorar o solo.',
+                        ativo=True
+                    ),
+                    'despesas': [achar_despesa('Manutenção e Operação', 'Manutenção')],
+                    'parcelas': [
+                        (1, Decimal('28400.00'), date(2025, 10, 18), None, False),
+                    ]
+                },
+                # Cenário 7 (RAG Semântico: MAIOR valor de NF em INSUMOS AGRÍCOLAS com produto explicitando pragas e doenças)
+                {
+                    'conta': ContasPagar(
+                        fornecedor=forn_bio,
+                        faturado=faturado_padrao,
+                        numero_nota_fiscal='NF-20250840',
+                        data_emissao=date(2025, 8, 12),
+                        descricao_produtos='500 litros de Fungicida Fox Xpro (Trifloxistrobina + Protioconazol + Bixafem) para combate a doenças fúngicas como Ferrugem Asiática da Soja, Mancha-Alvo e Antracnose, e 300 litros de Inseticida Premio (Clorantraniliprole) para controle de pragas como Lagarta-da-Soja, Lagarta-do-Cartucho (Spodoptera frugiperda) e Percevejo-Marrom.',
+                        valor_total=Decimal('485000.00'),
+                        observacoes='Maior Nota Fiscal de INSUMOS AGRÍCOLAS do sistema (defensivos agrícolas fungicida e inseticida).',
+                        ativo=True
+                    ),
+                    'despesas': [achar_despesa('Insumos Agrícolas', 'Defensivos')],
+                    'parcelas': [
+                        (1, Decimal('242500.00'), date(2025, 10, 12), None, False),
+                        (2, Decimal('242500.00'), date(2025, 11, 12), None, False),
+                    ]
+                },
+            ]
+
+            for i in range(1, 94):
                 prod_desc, val_base, cat_nome = produtos_catalogo[(i - 1) % len(produtos_catalogo)]
                 variacao = Decimal(str(round(1 + ((i * 17) % 35) / 100.0, 2)))
                 valor_total = (Decimal(str(val_base)) * variacao).quantize(Decimal('0.01'))
 
-                fornecedor = fornecedores_objs[i - 1]
-                faturado = faturados_objs[i - 1]
+                fornecedor = fornecedores_objs[5 + ((i - 1) % (len(fornecedores_objs) - 5))]
+                # Pula índice 0 (BELTRANO DE SOUZA) para manter a soma das parcelas do Beltrano exata
+                faturado = faturados_objs[1 + ((i - 1) % (len(faturados_objs) - 1))]
                 data_emissao = data_base + timedelta(days=(i * 2) % 170)
                 num_nf = f"NF-{(2026000 + i)}"
 
@@ -253,15 +453,35 @@ class Command(BaseCommand):
                 )
                 contas_pagar_lista.append((conta_p, cat_nome))
 
-            contas_p_criadas = ContasPagar.objects.bulk_create([cp[0] for cp in contas_pagar_lista])
+            todas_contas_p = [cfg['conta'] for cfg in especiais_cfg] + [cp[0] for cp in contas_pagar_lista]
+            contas_p_criadas = ContasPagar.objects.bulk_create(todas_contas_p)
             self.stdout.write(f"- Contas a Pagar criadas: {len(contas_p_criadas)}")
 
-            # Associar tipos de despesa via ManyToMany Through
+            # Associar tipos de despesa e parcelas
             CpTipoDespesaThrough = ContasPagar.tipos_despesa.through
             through_cp_list = []
             parcelas_cp_lista = []
 
-            for idx, conta_p in enumerate(contas_p_criadas):
+            # 1) Vincular despesas e parcelas das 7 NFs especiais
+            for idx, cfg in enumerate(especiais_cfg):
+                conta_p = contas_p_criadas[idx]
+                for d in cfg['despesas']:
+                    through_cp_list.append(CpTipoDespesaThrough(contaspagar_id=conta_p.id, tipodespesa_id=d.id))
+                for p_num, val_p, venc, data_pgto, pago in cfg['parcelas']:
+                    parcelas_cp_lista.append(Parcela(
+                        conta_pagar=conta_p,
+                        numero_parcela=p_num,
+                        valor=val_p,
+                        data_vencimento=venc,
+                        data_pagamento=data_pgto,
+                        pago=pago,
+                        ativo=True
+                    ))
+
+            # 2) Vincular despesas e parcelas das 93 NFs gerais
+            offset = len(especiais_cfg)
+            for idx in range(len(contas_pagar_lista)):
+                conta_p = contas_p_criadas[offset + idx]
                 cat_nome = contas_pagar_lista[idx][1]
                 desp_match = [d for d in tipos_despesa_objs if cat_nome.lower() in d.categoria.lower()]
                 if not desp_match:
@@ -270,7 +490,6 @@ class Command(BaseCommand):
                 for d in desp_match[:2]:
                     through_cp_list.append(CpTipoDespesaThrough(contaspagar_id=conta_p.id, tipodespesa_id=d.id))
 
-                # Parcelas
                 qtd_parcelas = 1 if (idx + 1) % 3 == 0 else (2 if (idx + 1) % 3 == 1 else 3)
                 valor_parcela = (conta_p.valor_total / Decimal(str(qtd_parcelas))).quantize(Decimal('0.01'))
                 diferenca = conta_p.valor_total - (valor_parcela * qtd_parcelas)
