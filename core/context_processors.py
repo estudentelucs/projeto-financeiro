@@ -5,7 +5,7 @@ from django.conf import settings
 
 def git_info(request):
     """Disponibiliza o código da última atualização do GitHub e dados do sistema em todos os templates."""
-    commit_hash = '303f75f'
+    commit_hash = 'a9df97e'
     try:
         repo_dir = settings.BASE_DIR
         output = subprocess.check_output(
