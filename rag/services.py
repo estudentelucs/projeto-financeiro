@@ -479,6 +479,11 @@ def carregar_ou_atualizar_cache_embeddings(client, docs, max_novos_por_request=3
         for v in cache.values()
         if isinstance(v, dict) and v.get('texto') and v.get('embedding')
     }
+    titulo_para_embedding = {
+        v.get('titulo'): v.get('embedding')
+        for v in cache.values()
+        if isinstance(v, dict) and v.get('titulo') and v.get('embedding')
+    }
 
     atualizou = False
     doc_vectors = []
@@ -487,13 +492,17 @@ def carregar_ou_atualizar_cache_embeddings(client, docs, max_novos_por_request=3
     for doc in docs:
         doc_id = doc['id']
         texto = doc['texto']
+        titulo = doc.get('titulo', '')
 
-        # 1. Se já está em cache com o mesmo texto (por ID ou conteúdo), reaproveita instantaneamente
+        # 1. Reaproveita instantaneamente se já estiver em cache (por ID+texto, texto exato ou título único)
         if doc_id in cache and cache[doc_id].get('texto') == texto and cache[doc_id].get('embedding'):
             vector = cache[doc_id]['embedding']
         elif texto in texto_para_embedding:
             vector = texto_para_embedding[texto]
-            cache[doc_id] = {'texto': texto, 'embedding': vector}
+            cache[doc_id] = {'titulo': titulo, 'texto': texto, 'embedding': vector}
+        elif titulo and titulo in titulo_para_embedding:
+            vector = titulo_para_embedding[titulo]
+            cache[doc_id] = {'titulo': titulo, 'texto': texto, 'embedding': vector}
         elif novos_gerados < max_novos_por_request:
             # 2. Gera sob demanda apenas até o limite seguro para não estourar timeout web
             try:
@@ -510,6 +519,7 @@ def carregar_ou_atualizar_cache_embeddings(client, docs, max_novos_por_request=3
 
                 if vector:
                     cache[doc_id] = {
+                        'titulo': titulo,
                         'texto': texto,
                         'embedding': vector
                     }
